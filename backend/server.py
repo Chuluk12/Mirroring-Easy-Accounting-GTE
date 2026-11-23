@@ -23,6 +23,14 @@ try:
     import nats_publisher
 except ImportError:
     nats_publisher = None
+try:
+    from delivery_order_consumer import (
+        delivery_order_consumer,
+        ensure_delivery_order_cost_table,
+    )
+except ImportError:
+    delivery_order_consumer = None
+    ensure_delivery_order_cost_table = None
 import fdb
 import logging
 import os
@@ -178,6 +186,7 @@ BACKGROUND_SYNC_ENABLED = os.getenv("EASY_BACKGROUND_SYNC_ENABLED", "0").lower()
 BACKGROUND_SYNC_INTERVAL = max(int(os.getenv("EASY_BACKGROUND_SYNC_INTERVAL", "60")), 10)
 
 NATS_ENABLED = os.getenv("NATS_ENABLED", "0").lower() in {"1", "true", "yes"}
+NATS_DELIVERY_COST_ENABLED = os.getenv("NATS_DELIVERY_COST_ENABLED", "0").lower() in {"1", "true", "yes"}
 NATS_STOCK_SUBJECT = os.getenv("NATS_STOCK_SUBJECT", "stock.material.sync")
 NATS_PRODUCTION_SUBJECT = os.getenv("NATS_PRODUCTION_SUBJECT", "production.spk.summary")
 NATS_SYNC_INTERVAL = max(int(os.getenv("NATS_SYNC_INTERVAL", "60")), 10)
@@ -15357,6 +15366,11 @@ if __name__ == "__main__":
         nats_spk_thread = threading.Thread(target=nats_spk_sync)
         nats_spk_thread.daemon = True
         nats_spk_thread.start()
+    if NATS_DELIVERY_COST_ENABLED and delivery_order_consumer is not None:
+        ensure_delivery_order_cost_table()
+        delivery_order_thread = threading.Thread(target=delivery_order_consumer)
+        delivery_order_thread.daemon = True
+        delivery_order_thread.start()
     print(f"Server jalan di http://0.0.0.0:{BACKEND_PORT}", flush=True)
     print(f"Akses dari jaringan lokal: http://<IP-komputer-ini>:{BACKEND_PORT}", flush=True)
     socketio.run(app, host="0.0.0.0", debug=False, port=BACKEND_PORT, allow_unsafe_werkzeug=True)
