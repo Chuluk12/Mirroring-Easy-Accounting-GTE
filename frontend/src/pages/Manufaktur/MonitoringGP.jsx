@@ -94,6 +94,7 @@ const exportColumns = [
   { key: 'spk_material_cost', label: 'Biaya Material SPK', type: 'accounting' },
   { key: 'spk_material_cost_for_gp_qty', label: 'Total Biaya Material SPK (Qty GP)', type: 'accounting' },
   { key: 'spk_production_cost', label: 'Biaya Produksi SPK', type: 'accounting' },
+  { key: 'spk_production_cost_for_gp_qty', label: 'Biaya Produksi SPK (Qty GP)', type: 'accounting' },
   { key: 'spk_total_cost', label: 'Total SPK', type: 'accounting' },
   { key: 'spk_total_cost_for_gp_qty', label: 'Total SPK (Qty GP)', type: 'accounting' },
   { key: 'total_cost_diff', label: 'Selisih Biaya', type: 'accounting' },
@@ -174,6 +175,7 @@ function addFormulaSummaryToGp(gp, formula) {
     // SPM summary is also allocated from the SPK basis to this GP quantity.
     spm_material_cost: formula.spm_material_cost == null ? null : Number(formula.spm_material_cost) * ratio,
     spk_material_cost_for_gp_qty: formula.spk_material_cost == null ? null : Number(formula.spk_material_cost) * ratio,
+    spk_production_cost_for_gp_qty: formula.spk_production_cost == null ? null : Number(formula.spk_production_cost) * ratio,
     spk_total_cost_for_gp_qty: formula.spk_total_cost == null ? null : Number(formula.spk_total_cost) * ratio,
   }
 }
