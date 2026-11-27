@@ -9822,7 +9822,70 @@ def _sum_wip_gl_amount_for_doc(cur, doc_no):
     return float(amount or 0)
 
 
-def _build_wip_reconciliation(cur, work_row, maps, production_results, spk_total_cost, spk_production_cost, hpp_per_unit_spk):
+def _fetch_wip_release_rows_batch(cur, wodet_ids):
+    """Fetch WIP release detail once per page, preserving both legacy link paths."""
+    wodet_ids = sorted({int(wodet_id) for wodet_id in wodet_ids if wodet_id})
+    if not wodet_ids:
+        return {}
+
+    has_itemhist_cost = (
+        _table_has_columns(cur, "MATRLSDET", ("ITEMHISTID",))
+        and _table_has_columns(cur, "ITEMHIST", ("ITEMHISTID", "COST"))
+    )
+    has_material_release_cost = _table_has_columns(cur, "MATRLSDET", ("COST",))
+    valuation_join = "LEFT JOIN ITEMHIST h ON h.ITEMHISTID = md.ITEMHISTID" if has_itemhist_cost else ""
+    if has_itemhist_cost:
+        valuation_expr = "ABS(COALESCE(h.COST, 0))"
+        valuation_source = "FIFO ITEMHIST"
+    elif has_material_release_cost:
+        valuation_expr = "ABS(COALESCE(md.COST, 0))"
+        valuation_source = "Biaya aktual SPM"
+    else:
+        valuation_expr = "0"
+        valuation_source = "Estimasi dari biaya material SPK"
+
+    in_clause = _build_in_clause(wodet_ids)
+    cur.execute(f"""
+        SELECT target_wodet_id, target_release_no, target_release_date, item_no, SUM(qty), SUM(actual_wip)
+        FROM (
+            SELECT md.WODETID AS target_wodet_id,
+                   m.RELEASENO AS target_release_no,
+                   m.RELEASEDATE AS target_release_date,
+                   md.ITEMNO AS item_no,
+                   md.QUANTITY AS qty,
+                   {valuation_expr} AS actual_wip
+            FROM MATRLSDET md
+            JOIN MATRLS m ON m.ID = md.MATRLSID
+            {valuation_join}
+            WHERE md.WODETID IN ({in_clause})
+
+            UNION ALL
+
+            SELECT wm.WODETID AS target_wodet_id,
+                   m.RELEASENO AS target_release_no,
+                   m.RELEASEDATE AS target_release_date,
+                   md.ITEMNO AS item_no,
+                   md.QUANTITY AS qty,
+                   {valuation_expr} AS actual_wip
+            FROM MATRLSDET md
+            JOIN MATRLS m ON m.ID = md.MATRLSID
+            JOIN WODETMAT wm ON wm.ID = md.WODETID
+            {valuation_join}
+            WHERE wm.WODETID IN ({in_clause})
+        ) x
+        GROUP BY target_wodet_id, target_release_no, target_release_date, item_no
+        ORDER BY target_wodet_id, target_release_date, target_release_no, item_no
+    """, wodet_ids + wodet_ids)
+
+    rows_by_wodet = {wodet_id: [] for wodet_id in wodet_ids}
+    for wodet_id, release_no, release_date, item_no, qty, actual_wip in cur.fetchall():
+        rows_by_wodet.setdefault(int(wodet_id or 0), []).append((
+            release_no, release_date, item_no, qty, actual_wip,
+        ))
+    return {"rows_by_wodet": rows_by_wodet, "valuation_source": valuation_source}
+
+
+def _build_wip_reconciliation(cur, work_row, maps, production_results, spk_total_cost, spk_production_cost, hpp_per_unit_spk, wip_release_rows=None, wip_valuation_source=None):
     wodet_id = int(work_row.get("wodet_id") or 0)
     no_spk = work_row.get("no_spk", "")
     job_desc = work_row.get("item_name", "")
@@ -9839,54 +9902,58 @@ def _build_wip_reconciliation(cur, work_row, maps, production_results, spk_total
 
     rows = []
     if wodet_id:
-        has_itemhist_cost = (
-            _table_has_columns(cur, "MATRLSDET", ("ITEMHISTID",))
-            and _table_has_columns(cur, "ITEMHIST", ("ITEMHISTID", "COST"))
-        )
-        has_material_release_cost = _table_has_columns(cur, "MATRLSDET", ("COST",))
-        valuation_join = "LEFT JOIN ITEMHIST h ON h.ITEMHISTID = md.ITEMHISTID" if has_itemhist_cost else ""
-        if has_itemhist_cost:
-            valuation_expr = "ABS(COALESCE(h.COST, 0))"
-            valuation_source = "FIFO ITEMHIST"
-        elif has_material_release_cost:
-            valuation_expr = "ABS(COALESCE(md.COST, 0))"
-            valuation_source = "Biaya aktual SPM"
-        else:
-            valuation_expr = "0"
-            valuation_source = "Estimasi dari biaya material SPK"
+        release_rows_data = wip_release_rows
+        valuation_source = wip_valuation_source
+        if release_rows_data is None:
+            has_itemhist_cost = (
+                _table_has_columns(cur, "MATRLSDET", ("ITEMHISTID",))
+                and _table_has_columns(cur, "ITEMHIST", ("ITEMHISTID", "COST"))
+            )
+            has_material_release_cost = _table_has_columns(cur, "MATRLSDET", ("COST",))
+            valuation_join = "LEFT JOIN ITEMHIST h ON h.ITEMHISTID = md.ITEMHISTID" if has_itemhist_cost else ""
+            if has_itemhist_cost:
+                valuation_expr = "ABS(COALESCE(h.COST, 0))"
+                valuation_source = "FIFO ITEMHIST"
+            elif has_material_release_cost:
+                valuation_expr = "ABS(COALESCE(md.COST, 0))"
+                valuation_source = "Biaya aktual SPM"
+            else:
+                valuation_expr = "0"
+                valuation_source = "Estimasi dari biaya material SPK"
 
-        cur.execute(f"""
-            SELECT target_release_no, target_release_date, item_no, SUM(qty), SUM(actual_wip)
-            FROM (
-                SELECT m.RELEASENO AS target_release_no,
-                       m.RELEASEDATE AS target_release_date,
-                       md.ITEMNO AS item_no,
-                       md.QUANTITY AS qty,
-                       {valuation_expr} AS actual_wip
-                FROM MATRLSDET md
-                JOIN MATRLS m ON m.ID = md.MATRLSID
-                {valuation_join}
-                WHERE md.WODETID = ?
+            cur.execute(f"""
+                SELECT target_release_no, target_release_date, item_no, SUM(qty), SUM(actual_wip)
+                FROM (
+                    SELECT m.RELEASENO AS target_release_no,
+                           m.RELEASEDATE AS target_release_date,
+                           md.ITEMNO AS item_no,
+                           md.QUANTITY AS qty,
+                           {valuation_expr} AS actual_wip
+                    FROM MATRLSDET md
+                    JOIN MATRLS m ON m.ID = md.MATRLSID
+                    {valuation_join}
+                    WHERE md.WODETID = ?
 
-                UNION ALL
+                    UNION ALL
 
-                SELECT m.RELEASENO AS target_release_no,
-                       m.RELEASEDATE AS target_release_date,
-                       md.ITEMNO AS item_no,
-                       md.QUANTITY AS qty,
-                       {valuation_expr} AS actual_wip
-                FROM MATRLSDET md
-                JOIN MATRLS m ON m.ID = md.MATRLSID
-                JOIN WODETMAT wm ON wm.ID = md.WODETID
-                {valuation_join}
-                WHERE wm.WODETID = ?
-            ) x
-            GROUP BY target_release_no, target_release_date, item_no
-            ORDER BY target_release_date, target_release_no, item_no
-        """, [wodet_id, wodet_id])
+                    SELECT m.RELEASENO AS target_release_no,
+                           m.RELEASEDATE AS target_release_date,
+                           md.ITEMNO AS item_no,
+                           md.QUANTITY AS qty,
+                           {valuation_expr} AS actual_wip
+                    FROM MATRLSDET md
+                    JOIN MATRLS m ON m.ID = md.MATRLSID
+                    JOIN WODETMAT wm ON wm.ID = md.WODETID
+                    {valuation_join}
+                    WHERE wm.WODETID = ?
+                ) x
+                GROUP BY target_release_no, target_release_date, item_no
+                ORDER BY target_release_date, target_release_no, item_no
+            """, [wodet_id, wodet_id])
+            release_rows_data = cur.fetchall()
 
         release_rows = {}
-        for release_no, release_date, item_no, qty, actual_wip in cur.fetchall():
+        for release_no, release_date, item_no, qty, actual_wip in release_rows_data:
             release_key = str(release_no or "").strip()
             if not release_key:
                 continue
@@ -10498,6 +10565,11 @@ def api_monitoring_formula():
                 })
 
         material_maps = _fetch_material_maps_batch(cur, work_rows)
+        wip_release_data = (
+            _fetch_wip_release_rows_batch(cur, wodet_ids)
+            if include_wip and wodet_ids
+            else {"rows_by_wodet": {}, "valuation_source": None}
+        )
         try:
             material_qty_snapshots = {} if bulk_export else _record_spk_material_qty_snapshots(material_maps)
         except Exception as snapshot_error:
@@ -10656,6 +10728,8 @@ def api_monitoring_formula():
                     spk_total_cost,
                     spk_production_cost,
                     hpp_per_unit_spk,
+                    wip_release_rows=wip_release_data["rows_by_wodet"].get(wodet_id, []),
+                    wip_valuation_source=wip_release_data["valuation_source"],
                 )
                 if include_wip
                 else {"rows": [], "totals": {"total_wip": 0.0, "total_wip_inv": 0.0, "selisih": 0.0}}

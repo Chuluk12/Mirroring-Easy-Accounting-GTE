@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from flask import Flask
 
@@ -69,6 +69,113 @@ class SpkIntegrationTest(unittest.TestCase):
 
         self.assertIn("w.WONO = ?", where_sql)
         self.assertEqual(params, ["GTE-SPK-261661"])
+
+    def test_wip_reconciliation_preloaded_releases_matches_existing_shape(self):
+        release_rows = [
+            ("SPM-001", "2026-11-02", "MAT-A", 3, 30),
+            ("SPM-001", "2026-11-02", "MAT-B", 1, 20),
+            ("SPM-002", "2026-11-03", "MAT-B", 2, 40),
+        ]
+        work_row = {
+            "wodet_id": 10,
+            "no_spk": "SPK-001",
+            "item_name": "Produk A",
+            "uom": "PCS",
+            "qty_spk": 10,
+            "qty_hasil_produksi": 4,
+            "is_work_order_closed": False,
+        }
+        maps = {
+            "spk_map": {
+                "MAT-A": {"qty": 5, "cost": 50},
+                "MAT-B": {"qty": 5, "cost": 100},
+            },
+            "spk_material_cost": 90,
+        }
+        production_results = [{"no_hasil": "GP-001", "tanggal": "2026-11-04", "qty": 4, "total_cost": 0}]
+        class Cursor:
+            def __init__(self, rows):
+                self.rows = rows
+                self.execute_calls = []
+
+            def execute(self, sql, params):
+                self.execute_calls.append((sql, params))
+
+            def fetchall(self):
+                return self.rows
+
+        legacy_cursor = Cursor(release_rows)
+        with patch.object(server, "_table_has_columns", side_effect=[True, True, True]):
+            legacy_result = server._build_wip_reconciliation(
+                legacy_cursor, work_row, maps, production_results,
+                spk_total_cost=200,
+                spk_production_cost=50,
+                hpp_per_unit_spk=20,
+            )
+        cursor = Mock()
+
+        result = server._build_wip_reconciliation(
+            cursor, work_row, maps, production_results,
+            spk_total_cost=200,
+            spk_production_cost=50,
+            hpp_per_unit_spk=20,
+            wip_release_rows=release_rows,
+            wip_valuation_source="FIFO ITEMHIST",
+        )
+
+        cursor.execute.assert_not_called()
+        self.assertEqual(result, legacy_result)
+        self.assertEqual(result["rows"][0], {
+            "no_perintah_kerja": "SPK-001",
+            "pengeluaran_bahan": "SPM-001",
+            "produksi_hasil": "",
+            "tanggal": "2026-11-02",
+            "tipe": "Pengeluaran Bahan",
+            "desk_pekerjaan": "Produk A",
+            "total_wip": 50.0,
+            "total_wip_inv": 50.0,
+            "source": "FIFO ITEMHIST",
+            "selisih": 0.0,
+        })
+        self.assertEqual(result["rows"][1]["pengeluaran_bahan"], "SPM-002")
+        self.assertEqual(result["rows"][1]["total_wip"], 40.0)
+        self.assertEqual(result["rows"][1]["total_wip_inv"], 40.0)
+        self.assertEqual(result["rows"][1]["selisih"], 0.0)
+        self.assertEqual(result["totals"], {
+            "total_wip": 10.0,
+            "total_wip_inv": 60.0,
+            "selisih": -50.0,
+        })
+
+    @patch.object(server, "_table_has_columns")
+    def test_wip_release_batch_preserves_direct_and_wodetmat_paths(self, table_has_columns):
+        class Cursor:
+            def __init__(self):
+                self.sql = ""
+                self.params = None
+
+            def execute(self, sql, params):
+                self.sql = sql
+                self.params = params
+
+            def fetchall(self):
+                return [
+                    (10, "SPM-001", "2026-11-02", "MAT-A", 3, 30),
+                    (11, "SPM-002", "2026-11-03", "MAT-B", 2, 40),
+                ]
+
+        table_has_columns.side_effect = [True, True, True]
+        cursor = Cursor()
+
+        result = server._fetch_wip_release_rows_batch(cursor, [11, 10, 10])
+
+        self.assertIn("WHERE md.WODETID IN (?,?)", cursor.sql)
+        self.assertIn("JOIN WODETMAT wm ON wm.ID = md.WODETID", cursor.sql)
+        self.assertIn("WHERE wm.WODETID IN (?,?)", cursor.sql)
+        self.assertEqual(cursor.params, [10, 11, 10, 11])
+        self.assertEqual(result["valuation_source"], "FIFO ITEMHIST")
+        self.assertEqual(result["rows_by_wodet"][10], [("SPM-001", "2026-11-02", "MAT-A", 3, 30)])
+        self.assertEqual(result["rows_by_wodet"][11], [("SPM-002", "2026-11-03", "MAT-B", 2, 40)])
 
     @patch.object(integration_api, "_internal_get")
     def test_list_skips_global_count(self, internal_get):
