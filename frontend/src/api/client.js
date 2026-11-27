@@ -1,6 +1,13 @@
 import axios from 'axios'
 
 const DEFAULT_API_PORT = import.meta.env.VITE_API_PORT || '5000'
+const DEFAULT_TOLERANCE_REQUEST_TIMEOUT = 90000
+const configuredToleranceRequestTimeout = Number(import.meta.env.TOLERANCE_REQUEST_TIMEOUT)
+
+export const toleranceRequestTimeout = Number.isFinite(configuredToleranceRequestTimeout)
+  && configuredToleranceRequestTimeout > 0
+  ? configuredToleranceRequestTimeout
+  : DEFAULT_TOLERANCE_REQUEST_TIMEOUT
 
 function getDefaultApiBaseURL() {
   if (typeof window === 'undefined') {

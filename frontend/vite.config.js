@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => {
   const previewPort = Number(env.VITE_PREVIEW_PORT || 4175)
 
   return {
+    define: {
+      'import.meta.env.TOLERANCE_REQUEST_TIMEOUT': JSON.stringify(env.TOLERANCE_REQUEST_TIMEOUT || ''),
+    },
     plugins: [react()],
     server: {
       host: '0.0.0.0',

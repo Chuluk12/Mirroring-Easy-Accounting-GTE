@@ -7,7 +7,7 @@ import {
   CheckCircleOutlined, ClockCircleOutlined, FileExcelOutlined, HistoryOutlined, PrinterOutlined, ReloadOutlined, SearchOutlined, PartitionOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
-import api, { getApiErrorMessage } from '../../api/client'
+import api, { getApiErrorMessage, toleranceRequestTimeout } from '../../api/client'
 import { downloadWorkbookXLS } from '../../utils/exportXls'
 import { withTableSorters } from '../../utils/tableSorters'
 import { useAuth } from '../../context/AuthContext'
@@ -313,7 +313,7 @@ export default function MonitoringFormula() {
 
       const res = await api.get('/api/monitoring-formula', {
         params,
-        timeout: 90000,
+        timeout: toleranceRequestTimeout,
         onDownloadProgress: () => setLoadingMsg('Menerima data formula...'),
       })
       if (requestSeq !== requestSeqRef.current) return
@@ -436,7 +436,7 @@ export default function MonitoringFormula() {
         wodet_id: wodetId,
       }
 
-      const res = await api.get('/api/monitoring-formula', { params, timeout: 90000 })
+      const res = await api.get('/api/monitoring-formula', { params, timeout: toleranceRequestTimeout })
       const detail = (res.data.data || []).find(row => Number(row.wodet_id) === Number(wodetId))
       setData(prev => prev.map(row => {
         if (Number(row.wodet_id) !== Number(wodetId)) return row
@@ -682,7 +682,7 @@ export default function MonitoringFormula() {
     while (hasMore) {
       const res = await api.get('/api/monitoring-formula', {
         params: { ...filters, offset, limit: pageSize, bulk_export: 1, include_wip: 1, skip_count: 1 },
-        timeout: 90000,
+        timeout: toleranceRequestTimeout,
       })
       const batch = res.data.data || []
       exportRows.push(...batch)
@@ -936,7 +936,7 @@ export default function MonitoringFormula() {
       const params = { offset: 0, limit: 500, search: record.no_spk }
       if (dateRangeRef.current?.[0]) params.date_from = dateRangeRef.current[0].format('YYYY-MM-DD')
       if (dateRangeRef.current?.[1]) params.date_to = dateRangeRef.current[1].format('YYYY-MM-DD')
-      const res = await api.get('/api/monitoring-formula', { params, timeout: 90000 })
+      const res = await api.get('/api/monitoring-formula', { params, timeout: toleranceRequestTimeout })
       const fetchedRows = (res.data.data || []).filter(row => row.no_spk === record.no_spk)
       const loadedRows = data.filter(row => row.no_spk === record.no_spk)
       const rows = uniqueRecords([record, ...loadedRows, ...fetchedRows])
