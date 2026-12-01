@@ -101,6 +101,8 @@ const SALES_PRICE_EXPORT_COLS = [
 const EXPORT_PARENT_COLS = [
   { key: 'no_spk', label: 'No SPK' },
   { key: 'tanggal', label: 'Tanggal SPK', type: 'date' },
+  { key: 'no_spm', label: 'No SPM (Pengeluaran Bahan Baku)' },
+  { key: 'tgl_spm', label: 'Tanggal SPM' },
   { key: 'no_pesanan', label: 'No SO' },
   { key: 'sales_total', label: 'Valuasi SO', type: 'accounting' },
   { key: 'gross_margin', label: 'Gross Margin', type: 'accounting' },
@@ -131,6 +133,7 @@ const MATERIAL_DETAIL_EXPORT_COLS = [
   { key: 'formula_cost', label: 'Biaya Formula', type: 'number' },
   { key: 'formula_cost_for_spk_qty', label: 'Biaya Formula x Qty SPK', type: 'number' },
   { key: 'spk_cost', label: 'Biaya SPK', type: 'number' },
+  { key: 'spm_cost', label: 'Biaya Pengeluaran Bahan Baku (SPM)', type: 'accounting', permissionKey: 'materials' },
   { key: 'material_cost_diff', label: 'Selisih Biaya', type: 'number' },
   { key: 'cost_description', label: 'Deskripsi Biaya' },
   { key: 'stock_qty', label: 'Stok', type: 'number' },
@@ -495,6 +498,8 @@ export default function MonitoringFormula() {
     (row.materials || []).map(item => ({
       ...buildParentExportFields(row),
       ...item,
+      no_spm: row.no_spm || '',
+      tgl_spm: row.tgl_spm || '',
       spm_spk_qty_diff: item.spk_qty === null || item.spk_qty === undefined || item.spm_qty === null || item.spm_qty === undefined
         ? null
         : Number(item.spm_qty || 0) - Number(item.spk_qty || 0),
