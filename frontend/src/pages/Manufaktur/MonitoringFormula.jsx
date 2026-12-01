@@ -74,6 +74,8 @@ const MONITORING_FORMULA_EXPORT_COLS = [
 const SALES_PRICE_EXPORT_COLS = [
   { key: 'no_spk', label: 'No SPK' },
   { key: 'tanggal', label: 'Tgl SPK', type: 'date' },
+  { key: 'no_spm', label: 'No SPM (Pengeluaran Bahan Baku)', permissionKey: 'materials' },
+  { key: 'tgl_spm', label: 'Tanggal SPM', type: 'date', permissionKey: 'materials' },
   { key: 'no_gp', label: 'No GP', permissionKey: 'production_results' },
   { key: 'no_job', label: 'No. Job' },
   { key: 'tgl_gp', label: 'Tgl GP', type: 'date', permissionKey: 'tgl_selesai' },
@@ -91,6 +93,7 @@ const SALES_PRICE_EXPORT_COLS = [
   { key: 'gross_margin', label: 'Gross Margin', type: 'accounting' },
   { key: 'spk_material_cost', label: 'Biaya Material SPK', type: 'accounting' },
   { key: 'spk_production_cost', label: 'Biaya Produksi SPK', type: 'accounting' },
+  { key: 'spm_cost', label: 'Biaya Pengeluaran Bahan Baku (SPM)', type: 'accounting', permissionKey: 'materials' },
   { key: 'hpp_per_unit', label: 'HPP/Unit Berdasarkan Qty GP', type: 'accounting' },
   { key: 'hpp_per_unit_spk', label: 'HPP/Unit Berdasarkan Qty SPK', type: 'accounting' },
   { key: 'spk_total_cost', label: 'Total HPP SPK', type: 'accounting' },
@@ -621,6 +624,9 @@ export default function MonitoringFormula() {
 
   const buildSalesPriceExportRows = rows => rows.map(row => ({
     ...buildParentExportFields(row),
+    // The Monitoring Formula sheet is one row per SPK, so sum each linked
+    // material's SPM cost here instead of placing the value only in the detail sheet.
+    spm_cost: (row.materials || []).reduce((total, material) => total + (Number(material.spm_cost) || 0), 0),
     no_gp: productionResultNos(row),
     tgl_gp: row.tgl_selesai,
   }))
