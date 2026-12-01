@@ -684,7 +684,9 @@ export default function MonitoringFormula() {
   }
 
   const fetchAllExportRows = async (dateFrom, dateTo, label, includeCurrentFilters = true) => {
-    const pageSize = 250
+    // Keep each request small: the API also loads BOM, SPM and WIP details for
+    // every SPK, and large batches can exceed the reverse-proxy timeout.
+    const pageSize = 50
     const exportRows = []
     const filters = {
       date_from: dateFrom,
@@ -699,7 +701,7 @@ export default function MonitoringFormula() {
     while (hasMore) {
       const res = await api.get('/api/monitoring-formula', {
         params: { ...filters, offset, limit: pageSize, bulk_export: 1, include_wip: 1, skip_count: 1 },
-        timeout: toleranceRequestTimeout,
+        timeout: 180000,
       })
       const batch = res.data.data || []
       exportRows.push(...batch)
