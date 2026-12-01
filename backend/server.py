@@ -395,6 +395,7 @@ MODULE_COLUMNS = {
         "wodet_id", "no_spk", "tanggal", "product_code", "code_product", "no_barang", "nama_barang", "qty_spk",
         "uom", "spk_note", "no_job", "no_formula", "formula_material_count", "spk_material_count",
         "spm_material_count", "formula_vs_spk_status", "spk_vs_spm_status",
+        "no_spm", "tgl_spm",
         "material_stock_status", "material_stock_shortage_count",
         "formula_material_cost", "formula_production_cost", "formula_total_cost",
         "spm_material_cost",
@@ -10706,6 +10707,18 @@ def api_monitoring_formula():
                 })
             formula_material_cost = sum(float(item.get("formula_cost_for_spk_qty") or 0) for item in materials)
             formula_material_cost_for_spk_qty = sum(float(item.get("formula_cost_for_spk_qty") or 0) for item in materials)
+            spm_numbers = list(dict.fromkeys(
+                value.strip()
+                for material in materials
+                for value in str(material.get("no_spm") or "").split(",")
+                if value.strip()
+            ))
+            spm_dates = list(dict.fromkeys(
+                value.strip()
+                for material in materials
+                for value in str(material.get("tgl_spm") or "").split(",")
+                if value.strip()
+            ))
             spm_cost_values = [item.get("spm_cost") for item in materials if item.get("spm_cost") is not None]
             spm_material_cost = sum(float(value or 0) for value in spm_cost_values) if spm_cost_values else None
             spk_material_cost = sum(float(item.get("spk_cost") or 0) for item in materials)
@@ -10781,6 +10794,8 @@ def api_monitoring_formula():
                 "material_progress": row["material_progress"],
                 "production_status": row["production_status"],
                 "no_formula": no_formula,
+                "no_spm": ", ".join(spm_numbers),
+                "tgl_spm": ", ".join(spm_dates),
                 "formula_material_count": len(formula_map),
                 "spk_material_count": len(spk_map),
                 "spm_material_count": len(spm_map),

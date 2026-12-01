@@ -458,6 +458,8 @@ export default function MonitoringFormula() {
   const buildParentExportFields = row => ({
     no_spk: row.no_spk,
     tanggal: row.tanggal,
+    no_spm: row.no_spm,
+    tgl_spm: row.tgl_spm,
     tgl_qc: row.tgl_qc,
     status_qc: row.status_qc,
     progress_qc: row.progress_qc,
@@ -577,6 +579,10 @@ export default function MonitoringFormula() {
   const buildMonitoringExportRows = rows => rows.flatMap(row => (row.materials || []).map(material => ({
       ...buildParentExportFields(row),
       ...material,
+      // Match the summary table: export the distinct SPM documents linked to
+      // this SPK, rather than letting one material row replace the summary.
+      no_spm: row.no_spm || '',
+      tgl_spm: row.tgl_spm || '',
       material_source: material.material_source || exportSourceLabel([
         ['Formula', hasExportValue(material.formula_qty_for_spk_qty)],
         ['SPK', hasExportValue(material.spk_qty)],
@@ -1029,6 +1035,22 @@ export default function MonitoringFormula() {
       render: value => value ? dayjs(value).format('DD/MM/YYYY') : '-',
     },
     {
+      title: 'No SPM (Pengeluaran Bahan Baku)',
+      dataIndex: 'no_spm',
+      key: 'no_spm',
+      width: 220,
+      render: value => value || '-',
+    },
+    {
+      title: 'Tanggal SPM',
+      dataIndex: 'tgl_spm',
+      key: 'tgl_spm',
+      width: 125,
+      render: value => value
+        ? String(value).split(',').map(date => date.trim()).filter(Boolean).map(date => dayjs(date).isValid() ? dayjs(date).format('DD/MM/YYYY') : date).join(', ')
+        : '-',
+    },
+    {
       title: 'No SO',
       dataIndex: 'no_pesanan',
       key: 'no_pesanan',
@@ -1288,6 +1310,16 @@ export default function MonitoringFormula() {
       width: 155,
       align: 'right',
       render: value => <Text strong>{formatCurrency(value)}</Text>,
+    },
+    {
+      title: 'Biaya Pengeluaran Bahan Baku (SPM)',
+      dataIndex: 'spm_material_cost',
+      key: 'spm_material_cost',
+      width: 220,
+      align: 'right',
+      render: value => value === null || value === undefined
+        ? <Text type="secondary">-</Text>
+        : <Text strong>{formatCurrency(value)}</Text>,
     },
     {
       title: 'Biaya Produksi SPK',
