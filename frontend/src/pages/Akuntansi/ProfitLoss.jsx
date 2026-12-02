@@ -44,7 +44,8 @@ const EXPORT_COLUMNS = [
   { key: 'hpp', label: 'HPP', type: 'accounting' },
   { key: 'biaya_formula', label: 'Biaya Formula (Estimasi)', type: 'accounting' },
   { key: 'no_formula', label: 'No Formula' },
-  { key: 'biaya_pengeluaran_spm', label: 'Biaya Pengeluaran SPM', type: 'accounting' },
+  { key: 'biaya_pengeluaran_spm', label: 'Biaya Pengeluaran (SPM/FIFO)', type: 'accounting' },
+  { key: 'biaya_pengeluaran_sumber', label: 'Sumber Biaya Pengeluaran' },
   { key: 'laba_rugi', label: 'Laba/Rugi', type: 'accounting' },
   { key: 'persen', label: '%', type: 'percent' },
   { key: 'reff_hpp', label: 'Reff HPP' },
@@ -430,12 +431,18 @@ export default function ProfitLoss() {
       ),
     },
     {
-      title: 'Biaya Pengeluaran SPM',
+      title: 'Biaya Pengeluaran (SPM/FIFO)',
       dataIndex: 'biaya_pengeluaran_spm',
       key: 'biaya_pengeluaran_spm',
       width: 185,
       align: 'right',
-      render: value => value == null ? '-' : <Tooltip title="Rincian biaya bahan baku SPM yang dialokasikan ke transaksi ini. Sudah termasuk dalam HPP produksi bila HPP aktual tersedia; tidak ditambahkan ulang.">{formatCurrency(value)}</Tooltip>,
+      render: (value, record) => value == null ? '-' : (
+        <Tooltip title={record.biaya_pengeluaran_sumber === 'FIFO'
+          ? `SPM tidak tertaut. Nilai memakai transaksi FIFO ${record.reff_hpp || ''}; sudah termasuk dalam HPP dan tidak ditambahkan ulang.`
+          : 'Rincian biaya bahan baku SPM yang dialokasikan ke transaksi ini. Sudah termasuk dalam HPP produksi bila HPP aktual tersedia; tidak ditambahkan ulang.'}>
+          {formatCurrency(value)}
+        </Tooltip>
+      ),
     },
     {
       title: 'Laba/Rugi',
@@ -537,7 +544,7 @@ export default function ProfitLoss() {
     <div style={{ maxWidth: 1440 }}>
       <div style={{ marginBottom: 16 }}>
         <Title level={3} style={{ marginBottom: 4 }}>Profit &amp; Loss</Title>
-        <Text type="secondary">Biaya formula adalah estimasi berdasarkan BOM aktif per barang dan Qty Build; tidak mengubah HPP atau Laba/Rugi. Biaya SPM tampil sebagai rincian komponen HPP dan tidak ditambahkan ulang.</Text>
+        <Text type="secondary">Biaya formula adalah estimasi berdasarkan BOM aktif per barang dan Qty Build; tidak mengubah HPP atau Laba/Rugi. Biaya pengeluaran memakai nilai SPM jika tertaut, atau nilai transaksi FIFO jika SPM tidak tertaut. Nilai tersebut sudah termasuk dalam HPP dan tidak ditambahkan ulang.</Text>
       </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
@@ -558,7 +565,7 @@ export default function ProfitLoss() {
         </Col>
         <Col xs={24} sm={12} lg={4}>
           <Card size="small">
-            <Statistic title="Biaya SPM (tertaut)" value={formatCurrency(summary.total_biaya_pengeluaran_spm)} suffix={<Text type="secondary">{summary.rows_with_spm}/{summary.total_rows}</Text>} valueStyle={{ color: '#722ed1' }} />
+            <Statistic title="Biaya Pengeluaran (SPM/FIFO)" value={formatCurrency(summary.total_biaya_pengeluaran_spm)} suffix={<Text type="secondary">{summary.rows_with_spm}/{summary.total_rows}</Text>} valueStyle={{ color: '#722ed1' }} />
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={4}>

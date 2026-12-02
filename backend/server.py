@@ -518,7 +518,7 @@ MODULE_REQUIRED_RESPONSE_KEYS = {
     "spm": ["no_pengeluaran", "no_barang"],
     "gp": ["no_hasil", "no_barang"],
     "hpp": ["no_barang", "sales_details"],
-    "profit_loss": ["row_key", "customer", "no_faktur", "no_do", "no_so", "no_po", "no_barang", "code_product", "deskripsi_barang", "no_pengeluaran_spm", "fifo_details"],
+    "profit_loss": ["row_key", "customer", "no_faktur", "no_do", "no_so", "no_po", "no_barang", "code_product", "deskripsi_barang", "no_pengeluaran_spm", "fifo_details", "biaya_pengeluaran_sumber"],
     "aset": ["no_aktiva"],
     "aset_bangunan": ["tanggal", "no_project", "nilai"],
     "beban_gaji": ["tanggal", "nilai"],
@@ -13131,6 +13131,16 @@ def _build_profit_loss_rows(rows, hpp_unit_by_item=None, production_ref_by_item=
             fifo_info = {}
         laba_rugi = jumlah - hpp
         persen = (laba_rugi / jumlah * 100) if jumlah else 0
+        biaya_pengeluaran_spm = spm_info.get("cost")
+        biaya_pengeluaran_sumber = "SPM" if spm_info.get("release_numbers") else ""
+        if not biaya_pengeluaran_sumber and fifo_info.get("fifo_details"):
+            # When FIFO identifies a real source transaction but no SPM is
+            # linked, expose that transaction's allocated cost as a fallback.
+            biaya_pengeluaran_spm = round(sum(
+                float(detail.get("hpp_total") or 0)
+                for detail in fifo_info["fifo_details"]
+            ), 2)
+            biaya_pengeluaran_sumber = "FIFO"
 
         data.append({
             "row_key": row_key,
@@ -13150,7 +13160,8 @@ def _build_profit_loss_rows(rows, hpp_unit_by_item=None, production_ref_by_item=
             "hpp": round(hpp, 2),
             "biaya_formula": round(biaya_formula, 2) if biaya_formula is not None else None,
             "no_formula": formula_info.get("no_formula", "") if formula_info else "",
-            "biaya_pengeluaran_spm": spm_info.get("cost"),
+            "biaya_pengeluaran_spm": biaya_pengeluaran_spm,
+            "biaya_pengeluaran_sumber": biaya_pengeluaran_sumber,
             "no_pengeluaran_spm": ", ".join(spm_info.get("release_numbers") or []),
             "laba_rugi": round(laba_rugi, 2),
             "persen": round(persen, 2),
