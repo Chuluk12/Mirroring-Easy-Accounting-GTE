@@ -12858,13 +12858,14 @@ def _build_fifo_hpp_detail_map(cur, fifo_rows):
     return summary
 
 
-def _build_profit_loss_spm_cost_map(cur, rows):
+def _build_profit_loss_spm_cost_map(cur, rows, fifo_detail_by_itemhist=None):
     """Allocate actual SPM material issue costs to linked sales invoice lines.
 
     SPM expense is exposed as an HPP component. The existing finished-goods
     ITEMHIST HPP can already include this cost, so callers must not add it to
     HPP a second time.
     """
+    fifo_detail_by_itemhist = fifo_detail_by_itemhist or {}
     sales = []
     order_item_pairs = set()
     for row in rows:
@@ -12892,6 +12893,7 @@ def _build_profit_loss_spm_cost_map(cur, rows):
             "item_no": item_no,
             "date": row[4],
             "qty": abs(float(row[6] or 0)),
+            "itemhist_id": str(row[13] or "").strip() if len(row) > 13 else "",
         })
         order_item_pairs.add((so_id, item_no))
     if not sales:
@@ -12926,6 +12928,54 @@ def _build_profit_loss_spm_cost_map(cur, rows):
             continue
         matched_jobs_by_sale[sale["row_key"]] = matches
         job_ids.update(job["id"] for job in matches if job["id"])
+
+    # Some sales are fulfilled from existing finished-goods stock, so their
+    # current SO has no linked SPK. In that case, use the SPK recorded by the
+    # FIFO trail for the sold ITEMHIST layer to find the original production.
+    fifo_source_pairs = set()
+    fifo_sources_by_sale = {}
+    for sale in sales:
+        fifo_info = fifo_detail_by_itemhist.get(sale["itemhist_id"], {})
+        grouped_sources = {}
+        for detail in fifo_info.get("fifo_details", []):
+            source_spk = str(detail.get("no_spk") or "").strip()
+            if not source_spk:
+                continue
+            grouped_sources[source_spk] = grouped_sources.get(source_spk, 0.0) + abs(float(detail.get("qty") or 0))
+            fifo_source_pairs.add((source_spk, sale["item_no"]))
+        fifo_sources_by_sale[sale["row_key"]] = grouped_sources
+
+    fifo_jobs_by_pair = {}
+    sorted_fifo_pairs = sorted(fifo_source_pairs)
+    for start in range(0, len(sorted_fifo_pairs), 150):
+        chunk = sorted_fifo_pairs[start:start + 150]
+        pair_where = " OR ".join("(wo.WONO = ? AND w.ITEMNO = ?)" for _ in chunk)
+        pair_params = [value for pair in chunk for value in pair]
+        cur.execute(f"""
+            SELECT w.ID, wo.WONO, w.ITEMNO, COALESCE(w.QUANTITY, 0)
+            FROM WO wo
+            JOIN WODET w ON w.WOID = wo.ID
+            WHERE {pair_where}
+        """, pair_params)
+        for wodet_id, spk_no, item_no, planned_qty in cur.fetchall():
+            pair = (str(spk_no or "").strip(), str(item_no or "").strip())
+            job = {
+                "id": int(wodet_id or 0),
+                "qty": float(planned_qty or 0),
+            }
+            fifo_jobs_by_pair.setdefault(pair, []).append(job)
+            if job["id"]:
+                job_ids.add(job["id"])
+
+    fifo_jobs_by_sale = {}
+    for sale in sales:
+        sources = []
+        for source_spk, source_qty in fifo_sources_by_sale.get(sale["row_key"], {}).items():
+            jobs = fifo_jobs_by_pair.get((source_spk, sale["item_no"]), [])
+            if jobs:
+                sources.append({"qty": source_qty, "jobs": jobs})
+        if sources:
+            fifo_jobs_by_sale[sale["row_key"]] = sources
     if not job_ids:
         return {}
 
@@ -12934,20 +12984,58 @@ def _build_profit_loss_spm_cost_map(cur, rows):
     for start in range(0, len(sorted_job_ids), 300):
         chunk = sorted_job_ids[start:start + 300]
         cur.execute(f"""
-            SELECT md.WODETID, m.RELEASEDATE, m.RELEASENO,
+            SELECT x.target_wodet_id, x.release_date, x.release_no,
                    SUM(ABS(COALESCE(h.COST, 0)))
-            FROM MATRLSDET md
-            JOIN MATRLS m ON m.ID = md.MATRLSID
-            LEFT JOIN ITEMHIST h ON h.ITEMHISTID = md.ITEMHISTID
-            WHERE md.WODETID IN ({_build_in_clause(chunk)})
-            GROUP BY md.WODETID, m.RELEASEDATE, m.RELEASENO
-            ORDER BY md.WODETID, m.RELEASEDATE, m.RELEASENO
-        """, chunk)
+            FROM (
+                SELECT md.ID AS detail_id, md.WODETID AS target_wodet_id,
+                       m.RELEASEDATE AS release_date, m.RELEASENO AS release_no,
+                       md.ITEMHISTID AS itemhist_id
+                FROM MATRLSDET md
+                JOIN MATRLS m ON m.ID = md.MATRLSID
+                WHERE md.WODETID IN ({_build_in_clause(chunk)})
+
+                UNION
+
+                SELECT md.ID AS detail_id, wm.WODETID AS target_wodet_id,
+                       m.RELEASEDATE AS release_date, m.RELEASENO AS release_no,
+                       md.ITEMHISTID AS itemhist_id
+                FROM MATRLSDET md
+                JOIN MATRLS m ON m.ID = md.MATRLSID
+                JOIN WODETMAT wm ON wm.ID = md.WODETID
+                WHERE wm.WODETID IN ({_build_in_clause(chunk)})
+            ) x
+            LEFT JOIN ITEMHIST h ON h.ITEMHISTID = x.itemhist_id
+            GROUP BY x.target_wodet_id, x.release_date, x.release_no
+            ORDER BY x.target_wodet_id, x.release_date, x.release_no
+        """, chunk + chunk)
         for wodet_id, release_date, release_no, cost in cur.fetchall():
             release_costs.setdefault(int(wodet_id or 0), []).append((release_date, str(release_no or "").strip(), float(cost or 0)))
 
     result = {}
     for sale in sales:
+        fifo_sources = fifo_jobs_by_sale.get(sale["row_key"], [])
+        if fifo_sources:
+            allocated = 0.0
+            release_numbers = []
+            for source in fifo_sources:
+                jobs = source["jobs"]
+                planned_qty = sum(job["qty"] for job in jobs)
+                release_total = 0.0
+                for job in jobs:
+                    for release_date, release_no, cost in release_costs.get(job["id"], []):
+                        if sale["date"] and release_date and release_date > sale["date"]:
+                            continue
+                        release_total += cost
+                        if release_no and release_no not in release_numbers:
+                            release_numbers.append(release_no)
+                if planned_qty:
+                    allocated += release_total * float(source["qty"] or 0) / planned_qty
+            result[sale["row_key"]] = {
+                "cost": round(allocated, 2),
+                "release_numbers": release_numbers,
+            }
+            continue
+
         jobs = matched_jobs_by_sale.get(sale["row_key"])
         if not jobs:
             continue
@@ -13131,7 +13219,7 @@ def _fetch_profit_loss_rows(cur, search="", date_from="", date_to="", offset=0, 
         for row in raw_rows
         if row[13] and row[11]
     ])
-    spm_cost_by_row_key = _build_profit_loss_spm_cost_map(cur, raw_rows)
+    spm_cost_by_row_key = _build_profit_loss_spm_cost_map(cur, raw_rows, fifo_detail_by_itemhist)
     preview_rows = _build_profit_loss_rows(raw_rows, hpp_unit_by_item, production_ref_by_item, {}, fifo_detail_by_itemhist, spm_cost_by_row_key, formula_cost_by_item)
     remarks_by_key = _get_profit_loss_remarks([row["row_key"] for row in preview_rows])
     rows = _build_profit_loss_rows(raw_rows, hpp_unit_by_item, production_ref_by_item, remarks_by_key, fifo_detail_by_itemhist, spm_cost_by_row_key, formula_cost_by_item)

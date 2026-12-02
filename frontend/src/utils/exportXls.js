@@ -35,8 +35,14 @@ const xmlCell = (row, column, header = false) => {
     return `<Cell ss:StyleID="Date"><Data ss:Type="DateTime">${dateValue.format('YYYY-MM-DD')}T00:00:00</Data></Cell>`
   }
   const value = formatValue(row, column)
-  if (column.type === 'number' || column.type === 'accounting' || column.type === 'general') {
-    const styleId = column.type === 'accounting' ? 'Accounting' : column.type === 'general' ? 'General' : 'Number'
+  if (column.type === 'number' || column.type === 'accounting' || column.type === 'general' || column.type === 'percent') {
+    const styleId = column.type === 'accounting'
+      ? 'Accounting'
+      : column.type === 'general'
+        ? 'General'
+        : column.type === 'percent'
+          ? 'Percent'
+          : 'Number'
     return `<Cell ss:StyleID="${styleId}"><Data ss:Type="Number">${Number(value || 0)}</Data></Cell>`
   }
   return `<Cell ss:StyleID="Text"><Data ss:Type="String">${escapeCell(value)}</Data></Cell>`
@@ -144,6 +150,10 @@ export function downloadWorkbookXLS(sheets, filename) {
           <Alignment ss:Horizontal="Right"/>
           <NumberFormat ss:Format="_-[$Rp-421]* #,##0.00_-;[Red]-[$Rp-421]* #,##0.00_-;_-[$Rp-421]* &quot;-&quot;??_-;_-@_-"/>
         </Style>
+        <Style ss:ID="Percent">
+          <Alignment ss:Horizontal="Right"/>
+          <NumberFormat ss:Format="0.00&quot;%&quot;"/>
+        </Style>
       </Styles>
       ${worksheets}
     </Workbook>
@@ -205,6 +215,7 @@ export async function exportRowsToXLS({
   successText,
   auditModule,
   auditDescription,
+  useWorkbook = false,
 }) {
   setExporting?.(true)
   message?.loading?.({ content: loadingText, key: 'export', duration: 0 })
@@ -215,7 +226,11 @@ export async function exportRowsToXLS({
       return
     }
 
-    downloadXLS(exportRows, columns, filename, sheetName)
+    if (useWorkbook) {
+      downloadWorkbookXLS([{ name: sheetName || filename, columns, rows: exportRows }], filename)
+    } else {
+      downloadXLS(exportRows, columns, filename, sheetName)
+    }
     try {
       await api.post('/api/audit/event', {
         action: 'export',
