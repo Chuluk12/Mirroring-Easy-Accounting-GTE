@@ -174,9 +174,7 @@ export default function Users() {
     setEditingRole(role)
     roleForm.setFieldsValue({
       role,
-      modules: role === 'qc'
-        ? (roles[role] || []).filter(module => module !== 'dashboard')
-        : roles[role] || ['dashboard'],
+      modules: roles[role] || ['dashboard'],
       column_permissions: columnPermissions[role] || {},
     })
     setRoleModalOpen(true)
@@ -186,12 +184,10 @@ export default function Users() {
     setSavingRole(true)
     try {
       const roleName = String(editingRole || values.role || '').trim().toLowerCase()
-      const includeDashboard = roleName !== 'qc'
       const modules = Array.from(new Set([
         ...(values.modules || []),
         ...((values.modules || []).map(module => MODULE_PARENT[module]).filter(Boolean)),
-        ...(includeDashboard ? ['dashboard'] : []),
-      ])).filter(module => includeDashboard || module !== 'dashboard')
+      ]))
       const res = await api.post('/api/roles', {
         role: editingRole || values.role,
         modules,
@@ -541,11 +537,6 @@ export default function Users() {
           form={roleForm}
           layout="vertical"
           onFinish={handleSaveRole}
-          onValuesChange={changed => {
-            if (changed.role?.trim().toLowerCase() === 'qc') {
-              roleForm.setFieldValue('modules', (roleForm.getFieldValue('modules') || []).filter(module => module !== 'dashboard'))
-            }
-          }}
           style={{ marginTop: 16 }}
         >
           <Form.Item
@@ -562,7 +553,6 @@ export default function Users() {
 
           <Form.Item shouldUpdate={(prev, cur) => prev.role !== cur.role}>
             {({ getFieldValue }) => {
-              const isQcRole = String(getFieldValue('role') || '').trim().toLowerCase() === 'qc'
               return (
                 <Form.Item
                   name="modules"
@@ -573,7 +563,7 @@ export default function Users() {
                     <Row gutter={[8, 8]}>
                       {MODULE_OPTIONS.map(opt => (
                         <Col xs={24} sm={12} key={opt.value}>
-                          <Checkbox value={opt.value} disabled={opt.value === 'dashboard'}>
+                          <Checkbox value={opt.value}>
                             <Tag color={MODULE_META[opt.value]?.color || 'default'} style={{ marginLeft: 4 }}>
                               {opt.label}
                             </Tag>
@@ -582,7 +572,6 @@ export default function Users() {
                       ))}
                     </Row>
                   </Checkbox.Group>
-                  {isQcRole && <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>Role QC tidak mendapat akses Dashboard.</Text>}
                 </Form.Item>
               )
             }}
@@ -632,7 +621,7 @@ export default function Users() {
           </Form.Item>
 
           <Text type="secondary" style={{ display: 'block', marginBottom: 16, fontSize: 12 }}>
-            Dashboard otomatis aktif untuk setiap role. Role admin tetap dianggap akses penuh oleh sistem.
+            Role admin tetap dianggap memiliki akses penuh oleh sistem.
           </Text>
 
           <Form.Item style={{ marginBottom: 0, textAlign: 'right' }}>

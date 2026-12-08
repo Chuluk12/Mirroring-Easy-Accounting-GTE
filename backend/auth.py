@@ -511,8 +511,6 @@ def get_user_column_permissions(role):
 def upsert_role(role, modules, column_permissions=None):
     role = (role or "").strip().lower()
     clean_modules = sorted({(m or "").strip() for m in modules or [] if (m or "").strip()})
-    if role == "qc":
-        clean_modules = [module for module in clean_modules if module != "dashboard"]
     module_parents = {
         "pembelian_pemasok": "pembelian",
         "pembelian_pemasok_edit": "pembelian",
