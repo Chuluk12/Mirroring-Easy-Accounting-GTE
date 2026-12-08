@@ -41,6 +41,7 @@ const MODULE_META = {
   spk_biaya_produksi: { label: 'Manufaktur - Biaya Produksi', color: 'purple' },
   spk_standarisasi_harga: { label: 'Manufaktur - Standarisasi Harga', color: 'purple' },
   spk_fifo:      { label: 'Manufaktur - FIFO',   color: 'purple' },
+  qc:            { label: 'QC - Inspeksi SPK & AQPA', color: 'purple' },
   akuntansi:     { label: 'Akuntansi',           color: 'gold' },
   hpp:           { label: 'HPP',                 color: 'gold' },
   profit_loss:   { label: 'Profit & Loss',       color: 'gold' },
@@ -66,6 +67,7 @@ const ROLE_COLOR = {
   produksi: 'purple',
   ppc: 'geekblue',
   akutansi: 'gold',
+  qc: 'purple',
 }
 
 const roleColor = (role) => ROLE_COLOR[role] || 'default'
@@ -172,7 +174,9 @@ export default function Users() {
     setEditingRole(role)
     roleForm.setFieldsValue({
       role,
-      modules: roles[role] || ['dashboard'],
+      modules: role === 'qc'
+        ? (roles[role] || []).filter(module => module !== 'dashboard')
+        : roles[role] || ['dashboard'],
       column_permissions: columnPermissions[role] || {},
     })
     setRoleModalOpen(true)
@@ -181,11 +185,13 @@ export default function Users() {
   const handleSaveRole = async (values) => {
     setSavingRole(true)
     try {
+      const roleName = String(editingRole || values.role || '').trim().toLowerCase()
+      const includeDashboard = roleName !== 'qc'
       const modules = Array.from(new Set([
         ...(values.modules || []),
         ...((values.modules || []).map(module => MODULE_PARENT[module]).filter(Boolean)),
-        'dashboard',
-      ]))
+        ...(includeDashboard ? ['dashboard'] : []),
+      ])).filter(module => includeDashboard || module !== 'dashboard')
       const res = await api.post('/api/roles', {
         role: editingRole || values.role,
         modules,
@@ -531,7 +537,17 @@ export default function Users() {
         footer={null}
         width={620}
       >
-        <Form form={roleForm} layout="vertical" onFinish={handleSaveRole} style={{ marginTop: 16 }}>
+        <Form
+          form={roleForm}
+          layout="vertical"
+          onFinish={handleSaveRole}
+          onValuesChange={changed => {
+            if (changed.role?.trim().toLowerCase() === 'qc') {
+              roleForm.setFieldValue('modules', (roleForm.getFieldValue('modules') || []).filter(module => module !== 'dashboard'))
+            }
+          }}
+          style={{ marginTop: 16 }}
+        >
           <Form.Item
             name="role"
             label="Nama Role"
@@ -544,24 +560,32 @@ export default function Users() {
             <Input placeholder="Contoh: finance, manager, supervisor_gudang" disabled={!!editingRole} />
           </Form.Item>
 
-          <Form.Item
-            name="modules"
-            label="Akses Modul"
-            rules={[{ required: true, message: 'Pilih minimal satu modul!' }]}
-          >
-            <Checkbox.Group style={{ width: '100%' }}>
-              <Row gutter={[8, 8]}>
-                {MODULE_OPTIONS.map(opt => (
-                  <Col xs={24} sm={12} key={opt.value}>
-                    <Checkbox value={opt.value} disabled={opt.value === 'dashboard'}>
-                      <Tag color={MODULE_META[opt.value]?.color || 'default'} style={{ marginLeft: 4 }}>
-                        {opt.label}
-                      </Tag>
-                    </Checkbox>
-                  </Col>
-                ))}
-              </Row>
-            </Checkbox.Group>
+          <Form.Item shouldUpdate={(prev, cur) => prev.role !== cur.role}>
+            {({ getFieldValue }) => {
+              const isQcRole = String(getFieldValue('role') || '').trim().toLowerCase() === 'qc'
+              return (
+                <Form.Item
+                  name="modules"
+                  label="Akses Modul"
+                  rules={[{ required: true, message: 'Pilih minimal satu modul!' }]}
+                >
+                  <Checkbox.Group style={{ width: '100%' }}>
+                    <Row gutter={[8, 8]}>
+                      {MODULE_OPTIONS.map(opt => (
+                        <Col xs={24} sm={12} key={opt.value}>
+                          <Checkbox value={opt.value} disabled={opt.value === 'dashboard'}>
+                            <Tag color={MODULE_META[opt.value]?.color || 'default'} style={{ marginLeft: 4 }}>
+                              {opt.label}
+                            </Tag>
+                          </Checkbox>
+                        </Col>
+                      ))}
+                    </Row>
+                  </Checkbox.Group>
+                  {isQcRole && <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>Role QC tidak mendapat akses Dashboard.</Text>}
+                </Form.Item>
+              )
+            }}
           </Form.Item>
 
           <Form.Item shouldUpdate={(prev, cur) => prev.modules !== cur.modules}>

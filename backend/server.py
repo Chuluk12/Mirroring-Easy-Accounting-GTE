@@ -9,7 +9,14 @@ from flask_jwt_extended import (
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+import json
+import hashlib
+import io
+import zipfile
 import xml.etree.ElementTree as ET
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request as UrlRequest, urlopen
 from werkzeug.middleware.proxy_fix import ProxyFix
 from auth import (
     init_db, get_user, get_user_permissions,
@@ -10864,6 +10871,612 @@ def api_monitoring_formula():
         return jsonify({"data": [], "total": 0, "error": str(e)}), 500
 
 
+QC_MANUAL_FIELDS = (
+    "tahun", "bulan", "tanggal", "eksternal_internal",
+    "department", "qty_produksi", "qty_cek", "hasil_ok", "hasil_ng",
+    "ok_pct", "ng_pct", "non_cek_pct", "ng_visual", "ng_dimensional",
+    "ng_material", "ng_marking", "checked_by", "assessment_by",
+    "dept_assessment", "ng_assessment_pct", "qty_prod_vs_order_status",
+    "qty_prod_vs_check_status", "qc_status", "note_admin", "catatan",
+)
+
+
+def _apply_qc_formulas(manual, qty_barang=None):
+    def number(value):
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    qty_cek = number(manual.get("qty_cek"))
+    hasil_ok = number(manual.get("hasil_ok"))
+    hasil_ng = number(manual.get("hasil_ng"))
+    manual["dept_assessment"] = str(manual.get("dept_assessment") or "").strip() or "QC"
+    manual["ok_pct"] = (hasil_ok / qty_cek * 100) if qty_cek else 0
+    manual["ng_pct"] = (hasil_ng / qty_cek * 100) if qty_cek else 0
+    # Mengikuti formula workbook yang diberikan: Non Cek memakai Hasil NG.
+    manual["non_cek_pct"] = (hasil_ng / qty_cek * 100) if qty_cek else 0
+    manual["ng_dimensional"] = hasil_ng
+    manual["ng_marking"] = hasil_ng
+    if qty_barang is not None:
+        qty_order = number(qty_barang)
+        qty_produksi = number(manual.get("qty_produksi"))
+        if qty_order == qty_produksi or qty_order < qty_produksi:
+            manual["qty_prod_vs_order_status"] = "Complete"
+        elif qty_order > qty_produksi and qty_produksi > 0:
+            manual["qty_prod_vs_order_status"] = "Selesai Sebagian"
+        elif qty_produksi == 0:
+            manual["qty_prod_vs_order_status"] = "Belum di produksi"
+        else:
+            manual["qty_prod_vs_order_status"] = ""
+    qty_produksi = number(manual.get("qty_produksi"))
+    if qty_produksi > qty_cek and qty_cek != 0 and qty_produksi != 0:
+        manual["qty_prod_vs_check_status"] = "Sdh di Check Sebagian"
+    elif qty_produksi == qty_cek and qty_produksi != 0:
+        manual["qty_prod_vs_check_status"] = "All Checked"
+    else:
+        manual["qty_prod_vs_check_status"] = "Blm ada product"
+    hasil_ng_is_filled = manual.get("hasil_ng") is not None and str(manual.get("hasil_ng")).strip() != ""
+    dept_assessment = str(manual.get("dept_assessment") or "").strip().upper()
+    manual["ng_assessment_pct"] = 100 if hasil_ng_is_filled and dept_assessment != "QC" else 0
+    return manual
+
+
+def _ensure_qc_report_manual_table():
+    con = connect_dashboard_db()
+    cur = con.cursor()
+    if DASHBOARD_DB_KIND == "postgres":
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS qc_report_manual (
+                wodet_id BIGINT PRIMARY KEY,
+                manual_data TEXT NOT NULL DEFAULT '{}',
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_by TEXT
+            )
+        """)
+    else:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS qc_report_manual (
+                wodet_id INTEGER PRIMARY KEY,
+                manual_data TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_by TEXT
+            )
+        """)
+    con.commit()
+    con.close()
+
+
+@app.route("/api/qc/inspeksi-aqpa")
+@jwt_required()
+def api_qc_inspeksi_aqpa():
+    if not (check_permission("qc") or check_permission("spk_monitoring")):
+        return jsonify({"message": "Akses ditolak"}), 403
+
+    api_key = os.getenv("AQPA_API_KEY", "").strip()
+    if not api_key:
+        return jsonify({
+            "data": [], "total": 0, "portal_connected": False,
+            "portal_message": "AQPA_API_KEY belum diatur pada backend GTE.",
+        })
+
+    try:
+        offset = max(int(request.args.get("offset", 0)), 0)
+        limit = max(1, min(int(request.args.get("limit", 20)), 100))
+        params = {
+            "offset": offset,
+            "limit": limit,
+            "include_payment": "0",
+        }
+        search = request.args.get("search", "").strip()
+        date_from = request.args.get("date_from", "").strip()
+        date_to = request.args.get("date_to", "").strip()
+        if search:
+            params["search"] = search
+        if date_from:
+            params["date_from"] = date_from
+        if date_to:
+            params["date_to"] = date_to
+
+        base_url = os.getenv("AQPA_API_BASE_URL", "http://192.168.10.92:5000").strip()
+        endpoint = f"{base_url.rstrip('/')}/api/integration/pembelian?{urlencode(params)}"
+        req = UrlRequest(endpoint, headers={"X-API-Key": api_key, "Accept": "application/json"}, method="GET")
+        with urlopen(req, timeout=45) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+
+        # AQPA is the source of the full purchase list. Enrich each purchase
+        # item with a GTE SPK when its PO (and, where possible, item) matches.
+        # Failure to read GTE SPKs must not hide otherwise valid AQPA purchases.
+        spk_by_po = {}
+        spk_by_po_item = {}
+        aqpa_items = payload.get("data", []) if isinstance(payload, dict) else []
+        po_numbers = sorted({
+            str(item.get("no_pembelian") or "").strip().upper()
+            for item in aqpa_items
+            if str(item.get("no_pembelian") or "").strip()
+        })
+        if po_numbers:
+            spk_con = None
+            try:
+                spk_con = fdb.connect(**DB_CONFIG)
+                spk_cur = spk_con.cursor()
+                spk_cur.execute(f"""
+                    SELECT DISTINCT TRIM(so.PONO), TRIM(det.ITEMNO),
+                           TRIM(w.WONO), w.WODATE
+                    FROM WO w
+                    JOIN WODET det ON det.WOID = w.ID
+                    JOIN SO so ON so.SOID = det.SOID
+                    WHERE UPPER(TRIM(COALESCE(so.PONO, ''))) IN ({_build_in_clause(po_numbers)})
+                    ORDER BY TRIM(so.PONO), TRIM(w.WONO)
+                """, po_numbers)
+                for spk_po, spk_item, spk_no, spk_date in spk_cur.fetchall():
+                    po_key = str(spk_po or "").strip().upper()
+                    item_key = str(spk_item or "").strip().upper()
+                    spk_entry = {
+                        "no_spk": str(spk_no or "").strip(),
+                        "tgl_spk": str(spk_date)[:10] if spk_date else "",
+                    }
+                    if not po_key or not spk_entry["no_spk"]:
+                        continue
+                    po_entries = spk_by_po.setdefault(po_key, [])
+                    if spk_entry not in po_entries:
+                        po_entries.append(spk_entry)
+                    item_entries = spk_by_po_item.setdefault((po_key, item_key), [])
+                    if item_key and spk_entry not in item_entries:
+                        item_entries.append(spk_entry)
+            except Exception:
+                app.logger.exception("Gagal mencocokkan SPK GTE pada pembelian AQPA")
+            finally:
+                if spk_con is not None:
+                    spk_con.close()
+
+        records = []
+        for index, item in enumerate(aqpa_items):
+            po_no = str(item.get("no_pembelian") or "").strip()
+            item_no = str(item.get("no_barang") or "").strip()
+            item_no_normalized = item_no.upper()
+            if (
+                item_no_normalized == "0"
+                or item_no_normalized.startswith("6.00")
+                or item_no_normalized.startswith("1.00")
+            ):
+                continue
+            vendor_no = str(item.get("no_pemasok") or "").strip()
+            if vendor_no.upper().startswith("A"):
+                vendor_no = f"V-{vendor_no[1:].lstrip('- ').strip()}"
+            matching_spks = (
+                spk_by_po_item.get((po_no.upper(), item_no.upper()))
+                or spk_by_po.get(po_no.upper(), [])
+            )
+            records.append({
+                "id": f"{po_no}|{item_no}|{offset + index}",
+                "no_po": po_no,
+                "no_spk": ", ".join(entry["no_spk"] for entry in matching_spks),
+                "tgl_spk": ", ".join(entry["tgl_spk"] for entry in matching_spks if entry["tgl_spk"]),
+                "tgl_po": item.get("tgl_pembelian") or "",
+                "tgl_ekspetasi": item.get("tgl_ekspetasi") or "",
+                "no_pr": item.get("no_permintaan") or "",
+                "tgl_pr": item.get("tgl_permintaan") or "",
+                "tgl_target_pr": item.get("tgl_target_permintaan") or "",
+                "vendor_no": vendor_no,
+                "vendor": item.get("nama_pemasok") or "",
+                "no_barang": item_no,
+                "deskripsi_barang": item.get("deskripsi_barang") or "",
+                "qty": item.get("qty") or 0,
+                "uom": item.get("uom") or "",
+                "harga": item.get("price") or 0,
+                "nilai": item.get("amount") or 0,
+                "no_so": item.get("so_no") or "",
+                "no_penerimaan": item.get("no_penerimaan_barang") or "",
+                "tgl_penerimaan": item.get("tgl_penerimaan_barang") or "",
+            })
+        meta = payload.get("meta", {}) if isinstance(payload, dict) else {}
+        total = int(payload.get("total_rows", meta.get("total_rows", 0)) or 0)
+        return jsonify({
+            "data": records, "total": total,
+            "source_count": len(aqpa_items), "source_total": total,
+            "portal_connected": True, "portal_message": "",
+        })
+    except HTTPError as exc:
+        if exc.code in (401, 403, 503):
+            message_text = f"API AQPA menolak autentikasi (HTTP {exc.code}); periksa API key integrasi."
+        else:
+            message_text = f"API pembelian AQPA merespons HTTP {exc.code}."
+        return jsonify({"data": [], "total": 0, "portal_connected": False, "portal_message": message_text})
+    except (URLError, TimeoutError) as exc:
+        app.logger.warning("Gagal menjangkau daftar pembelian AQPA: %s", type(exc).__name__)
+        return jsonify({
+            "data": [], "total": 0, "portal_connected": False,
+            "portal_message": "Backend GTE tidak dapat menjangkau daftar pembelian AQPA.",
+        })
+    except Exception as exc:
+        app.logger.exception("Gagal memuat daftar pembelian AQPA")
+        return jsonify({
+            "data": [], "total": 0, "portal_connected": False,
+            "portal_message": "Gagal membaca daftar pembelian AQPA. Periksa log backend.",
+        })
+
+
+@app.route("/api/qc/summary")
+@jwt_required()
+def api_qc_summary():
+    if not (check_permission("qc") or check_permission("spk_monitoring")):
+        return jsonify({"message": "Akses ditolak"}), 403
+
+    con = None
+    dashboard_con = None
+    try:
+        search = request.args.get("search", "").strip()
+        date_from = request.args.get("date_from", "").strip()
+        date_to = request.args.get("date_to", "").strip()
+        conditions = ["1=1"]
+        params = []
+        if date_from:
+            conditions.append("w.WODATE >= ?")
+            params.append(date_from)
+        if date_to:
+            conditions.append("w.WODATE <= ?")
+            params.append(date_to)
+        if search:
+            conditions.append("""(
+                LOWER(w.WONO) CONTAINING LOWER(?)
+                OR LOWER(det.ITEMNO) CONTAINING LOWER(?)
+                OR LOWER(COALESCE(i.ITEMDESCRIPTION, det.JOBDESCRIPTION)) CONTAINING LOWER(?)
+                OR LOWER(COALESCE(det.JOBDESCRIPTION, w.DESCRIPTION)) CONTAINING LOWER(?)
+                OR LOWER(so.SONO) CONTAINING LOWER(?)
+                OR LOWER(so.PONO) CONTAINING LOWER(?)
+            )""")
+            params.extend([search] * 6)
+
+        con = fdb.connect(**DB_CONFIG)
+        cur = con.cursor()
+        cur.execute(f"""
+            SELECT det.ID, w.WONO, det.ITEMNO, det.QUANTITY
+            FROM WO w
+            JOIN WODET det ON det.WOID = w.ID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN SO so ON so.SOID = det.SOID
+            WHERE {' AND '.join(conditions)}
+        """, params)
+        source_rows = cur.fetchall()
+        con.close()
+        con = None
+
+        wodet_ids = [int(row[0] or 0) for row in source_rows if row[0]]
+        manual_by_id = {}
+        if wodet_ids:
+            dashboard_con = connect_dashboard_db()
+            dashboard_cur = dashboard_con.cursor()
+            for start in range(0, len(wodet_ids), 500):
+                id_batch = wodet_ids[start:start + 500]
+                dashboard_cur.execute(f"""
+                    SELECT wodet_id, manual_data
+                    FROM qc_report_manual
+                    WHERE wodet_id IN ({','.join('?' for _ in id_batch)})
+                """, id_batch)
+                for wodet_id, manual_data in dashboard_cur.fetchall():
+                    try:
+                        manual_by_id[int(wodet_id)] = json.loads(manual_data or "{}")
+                    except (TypeError, ValueError):
+                        manual_by_id[int(wodet_id)] = {}
+            dashboard_con.close()
+            dashboard_con = None
+
+        def numeric(value):
+            try:
+                return float(value or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        totals = {
+            "qty_cek": 0.0, "qty_ok": 0.0, "qty_ng": 0.0,
+            "ng_visual": 0.0, "ng_dimensional": 0.0,
+            "ng_material": 0.0, "ng_marking": 0.0,
+            "qty_produksi": 0.0,
+        }
+        inspector_summary = {}
+        checked_items = set()
+        produced_items = set()
+        checked_spks = set()
+        produced_spks = set()
+        for wodet_id, spk_no, item_no, _order_qty in source_rows:
+            manual = manual_by_id.get(int(wodet_id or 0), {})
+            qty_cek = numeric(manual.get("qty_cek"))
+            qty_produksi = numeric(manual.get("qty_produksi"))
+            totals["qty_cek"] += qty_cek
+            totals["qty_ok"] += numeric(manual.get("hasil_ok"))
+            totals["qty_ng"] += numeric(manual.get("hasil_ng"))
+            totals["ng_visual"] += numeric(manual.get("ng_visual"))
+            totals["ng_dimensional"] += numeric(manual.get("ng_dimensional"))
+            totals["ng_material"] += numeric(manual.get("ng_material"))
+            totals["ng_marking"] += numeric(manual.get("ng_marking"))
+            totals["qty_produksi"] += qty_produksi
+            inspector = str(manual.get("checked_by") or "").strip() or "Belum ditentukan"
+            inspector_data = inspector_summary.setdefault(inspector, {
+                "inspector": inspector, "spks": set(), "items": set(), "qty_cek": 0.0,
+            })
+            if qty_cek > 0:
+                inspector_data["spks"].add(str(spk_no or "").strip().upper())
+                inspector_data["items"].add((str(spk_no or "").strip().upper(), str(item_no or "").strip().upper()))
+            inspector_data["qty_cek"] += qty_cek
+            item_key = (str(spk_no or "").strip().upper(), str(item_no or "").strip().upper())
+            spk_key = item_key[0]
+            if qty_cek > 0:
+                checked_items.add(item_key)
+                checked_spks.add(spk_key)
+            if qty_produksi > 0:
+                produced_items.add(item_key)
+                produced_spks.add(spk_key)
+
+        def ratio(numerator, denominator):
+            return round(numerator / denominator * 100, 2) if denominator else 0
+
+        return jsonify({
+            "totals": totals,
+            "ng_ratio_pct": ratio(totals["qty_ng"], totals["qty_cek"]),
+            "ng_category_pct": {
+                "visual": ratio(totals["ng_visual"], totals["qty_ng"]),
+                "dimensional": ratio(totals["ng_dimensional"], totals["qty_ng"]),
+                "material": ratio(totals["ng_material"], totals["qty_ng"]),
+                "marking": ratio(totals["ng_marking"], totals["qty_ng"]),
+            },
+            "items": {
+                "checked": len(checked_items), "produced": len(produced_items),
+                "checked_pct": ratio(len(checked_items), len(produced_items)),
+            },
+            "quantities": {
+                "checked": totals["qty_cek"], "produced": totals["qty_produksi"],
+                "checked_pct": ratio(totals["qty_cek"], totals["qty_produksi"]),
+            },
+            "spks": {
+                "checked": len(checked_spks), "produced": len(produced_spks),
+                "checked_pct": ratio(len(checked_spks), len(produced_spks)),
+            },
+            "inspectors": [
+                {
+                    "inspector": item["inspector"],
+                    "spk_cek": len(item["spks"]),
+                    "item_cek": len(item["items"]),
+                    "qty_cek": item["qty_cek"],
+                }
+                for item in sorted(inspector_summary.values(), key=lambda value: value["inspector"].casefold())
+            ],
+            "row_count": len(source_rows),
+        })
+    except Exception as exc:
+        if con is not None:
+            con.close()
+        if dashboard_con is not None:
+            dashboard_con.close()
+        app.logger.exception("Gagal membuat ringkasan QC")
+        return jsonify({"message": "Gagal membuat ringkasan Inspeksi SPK", "error": str(exc)}), 500
+
+
+@app.route("/api/qc")
+@jwt_required()
+def api_qc_report():
+    if not (check_permission("qc") or check_permission("spk_monitoring")):
+        return jsonify({"message": "Akses ditolak"}), 403
+    con = None
+    try:
+        search = request.args.get("search", "").strip()
+        date_from = request.args.get("date_from", "").strip()
+        date_to = request.args.get("date_to", "").strip()
+        offset = max(int(request.args.get("offset", 0)), 0)
+        limit = max(1, min(int(request.args.get("limit", 20)), 100))
+        conditions = ["1=1"]
+        params = []
+        if date_from:
+            conditions.append("w.WODATE >= ?")
+            params.append(date_from)
+        if date_to:
+            conditions.append("w.WODATE <= ?")
+            params.append(date_to)
+        if search:
+            conditions.append("""(
+                LOWER(w.WONO) CONTAINING LOWER(?)
+                OR LOWER(det.ITEMNO) CONTAINING LOWER(?)
+                OR LOWER(COALESCE(i.ITEMDESCRIPTION, det.JOBDESCRIPTION)) CONTAINING LOWER(?)
+                OR LOWER(COALESCE(det.JOBDESCRIPTION, w.DESCRIPTION)) CONTAINING LOWER(?)
+                OR LOWER(so.SONO) CONTAINING LOWER(?)
+                OR LOWER(so.PONO) CONTAINING LOWER(?)
+            )""")
+            params.extend([search] * 6)
+        if str(request.args.get("aqpa_only", "")).strip().lower() in ("1", "true", "yes"):
+            conditions.append("UPPER(TRIM(COALESCE(so.PONO, ''))) STARTING WITH 'AI-S'")
+        where_sql = " AND ".join(conditions)
+
+        con = fdb.connect(**DB_CONFIG)
+        cur = con.cursor()
+        item_columns = _get_table_columns(cur, "ITEM")
+        category_product_col = _siinas_pick_column(
+            item_columns, ("CATEGORYPRODUCT", "ITEMRESERVED2", "RESERVED2")
+        )
+        category_product_expr = (
+            f"CAST(i.{_identifier(category_product_col)} AS VARCHAR(255))"
+            if category_product_col else "CAST('' AS VARCHAR(255))"
+        )
+        cur.execute(f"""
+            SELECT COUNT(*)
+            FROM WO w
+            JOIN WODET det ON det.WOID = w.ID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN SO so ON so.SOID = det.SOID
+            WHERE {where_sql}
+        """, params)
+        total = int(cur.fetchone()[0] or 0)
+        cur.execute(f"""
+            SELECT FIRST ? SKIP ?
+                det.ID,
+                w.WONO,
+                w.WODATE,
+                w.EXPECTEDDATE,
+                so.PONO,
+                so.SONO,
+                so.SODATE,
+                det.ITEMNO,
+                COALESCE(i.ITEMDESCRIPTION, det.JOBDESCRIPTION),
+                {category_product_expr},
+                COALESCE(NULLIF(TRIM(det.JOBDESCRIPTION), ''), w.DESCRIPTION),
+                det.QUANTITY,
+                det.UNIT,
+                det.STATUS
+            FROM WO w
+            JOIN WODET det ON det.WOID = w.ID
+            LEFT JOIN ITEM i ON i.ITEMNO = det.ITEMNO
+            LEFT JOIN SO so ON so.SOID = det.SOID
+            WHERE {where_sql}
+            ORDER BY w.WODATE DESC, w.WONO, det.NOJOB, det.ID
+        """, [limit, offset] + params)
+        spk_rows = cur.fetchall()
+        wodet_ids = [int(row[0] or 0) for row in spk_rows if row[0]]
+        material_lines_by_wodet = {}
+        direct_issue_by_wodet = {}
+        production_by_wodet = set()
+        if wodet_ids:
+            placeholders = _build_in_clause(wodet_ids)
+            cur.execute(f"""
+                SELECT wdm.WODETID, wdm.QUANTITY, wdm.QTYTAKEN,
+                       (SELECT SUM(md.QUANTITY)
+                        FROM MATRLSDET md
+                        WHERE md.WODETID = wdm.ID)
+                FROM WODETMAT wdm
+                WHERE wdm.WODETID IN ({placeholders})
+            """, wodet_ids)
+            for target_id, planned_qty, qty_taken, qty_issued in cur.fetchall():
+                material_lines_by_wodet.setdefault(int(target_id or 0), []).append((
+                    float(planned_qty or 0),
+                    max(float(qty_taken or 0), float(qty_issued or 0)),
+                ))
+
+            cur.execute(f"""
+                SELECT md.WODETID, SUM(md.QUANTITY)
+                FROM MATRLSDET md
+                WHERE md.WODETID IN ({placeholders})
+                GROUP BY md.WODETID
+            """, wodet_ids)
+            direct_issue_by_wodet = {
+                int(target_id or 0): float(qty or 0)
+                for target_id, qty in cur.fetchall()
+            }
+
+            cur.execute(f"""
+                SELECT prd.WODETID
+                FROM PRODRESULTDET prd
+                WHERE prd.WODETID IN ({placeholders})
+                GROUP BY prd.WODETID
+            """, wodet_ids)
+            production_by_wodet = {int(row[0] or 0) for row in cur.fetchall()}
+        con.close()
+        con = None
+
+        _ensure_qc_report_manual_table()
+        wodet_ids = [int(row[0] or 0) for row in spk_rows if row[0]]
+        manual_by_id = {}
+        if wodet_ids:
+            dashboard_con = connect_dashboard_db()
+            dashboard_cur = dashboard_con.cursor()
+            placeholders = ",".join("?" for _ in wodet_ids)
+            dashboard_cur.execute(f"""
+                SELECT wodet_id, manual_data
+                FROM qc_report_manual
+                WHERE wodet_id IN ({placeholders})
+            """, wodet_ids)
+            for wodet_id, manual_data in dashboard_cur.fetchall():
+                try:
+                    parsed = json.loads(manual_data or "{}")
+                except (TypeError, ValueError):
+                    parsed = {}
+                manual_by_id[int(wodet_id)] = {
+                    key: parsed.get(key, "") for key in QC_MANUAL_FIELDS
+                }
+            dashboard_con.close()
+
+        data = []
+        for row in spk_rows:
+            wodet_id = int(row[0] or 0)
+            record = {
+                "wodet_id": wodet_id,
+                "no_spk": str(row[1] or "").strip(),
+                "tanggal_spk": str(row[2])[:10] if row[2] else "",
+                "tgl_diharapkan": str(row[3])[:10] if row[3] else "",
+                "no_po": str(row[4] or "").strip(),
+                "no_so": str(row[5] or "").strip(),
+                "tgl_so": str(row[6])[:10] if row[6] else "",
+                "no_barang": str(row[7] or "").strip(),
+                "deskripsi_barang": str(row[8] or "").strip(),
+                "category_product": str(row[9] or "").strip(),
+                "keterangan": str(row[10] or "").strip(),
+                "qty_barang": float(row[11] or 0),
+                "uom": str(row[12] or "").strip(),
+                "status_spk": "Belum dimulai",
+            }
+            material_lines = material_lines_by_wodet.get(wodet_id, [])
+            has_material_issue = (
+                any(qty_issued > 0.0001 for _planned, qty_issued in material_lines)
+                or direct_issue_by_wodet.get(wodet_id, 0) > 0.0001
+            )
+            materials_fully_issued = bool(material_lines) and all(
+                planned_qty > 0 and qty_issued + 0.0001 >= planned_qty
+                for planned_qty, qty_issued in material_lines
+            )
+            if materials_fully_issued or wodet_id in production_by_wodet:
+                record["status_spk"] = "Selesai"
+            elif has_material_issue:
+                record["status_spk"] = "Diproses"
+            record.update(_apply_qc_formulas(
+                manual_by_id.get(wodet_id, {key: "" for key in QC_MANUAL_FIELDS}),
+                qty_barang=record["qty_barang"],
+            ))
+            data.append(record)
+        return jsonify({"data": data, "total": total})
+    except Exception as exc:
+        if con is not None:
+            con.close()
+        app.logger.exception("Gagal memuat report QC")
+        return jsonify({"message": "Gagal memuat report QC", "error": str(exc)}), 500
+
+
+@app.route("/api/qc/<int:wodet_id>", methods=["PUT"])
+@jwt_required()
+def api_qc_report_update(wodet_id):
+    if not (check_permission("qc") or check_permission("spk_monitoring")):
+        return jsonify({"message": "Akses ditolak"}), 403
+    try:
+        payload = request.get_json(silent=True) or {}
+        manual = {
+            field: payload.get(field, "")
+            for field in QC_MANUAL_FIELDS
+        }
+        source_con = fdb.connect(**DB_CONFIG)
+        source_cur = source_con.cursor()
+        source_cur.execute("SELECT FIRST 1 ID, QUANTITY FROM WODET WHERE ID = ?", (wodet_id,))
+        exists = source_cur.fetchone()
+        source_con.close()
+        if not exists:
+            return jsonify({"message": "Baris SPK tidak ditemukan"}), 404
+        manual = _apply_qc_formulas(manual, qty_barang=exists[1])
+
+        _ensure_qc_report_manual_table()
+        user = get_current_user()
+        con = connect_dashboard_db()
+        cur = con.cursor()
+        cur.execute("""
+            INSERT INTO qc_report_manual (wodet_id, manual_data, updated_at, updated_by)
+            VALUES (?, ?, CURRENT_TIMESTAMP, ?)
+            ON CONFLICT(wodet_id) DO UPDATE SET
+                manual_data = excluded.manual_data,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_by = excluded.updated_by
+        """, (wodet_id, json.dumps(manual, ensure_ascii=False), user.get("username", "")))
+        con.commit()
+        con.close()
+        return jsonify({"message": "Data QC berhasil disimpan", "wodet_id": wodet_id})
+    except Exception as exc:
+        app.logger.exception("Gagal menyimpan data QC untuk WODET %s", wodet_id)
+        return jsonify({"message": "Gagal menyimpan data QC", "error": str(exc)}), 500
+
+
 @app.route("/api/spk")
 @jwt_required()
 def api_spk():
@@ -13387,6 +14000,206 @@ def api_profit_loss_export():
     except Exception as e:
         print(f"Error api_profit_loss_export: {e}")
         return jsonify({"data": [], "total_rows": 0, "summary": {}, "error": str(e)})
+
+
+@app.route("/api/profit-loss/export-details", methods=["POST"])
+@jwt_required()
+def api_profit_loss_export_details():
+    if not check_permission("akuntansi"):
+        return jsonify({"message": "Akses ditolak"}), 403
+    con = None
+    try:
+        payload = request.get_json(silent=True) or {}
+        requested_rows = payload.get("rows") or []
+        if not isinstance(requested_rows, list) or len(requested_rows) > 10000:
+            return jsonify({"message": "Daftar baris export tidak valid"}), 400
+
+        row_keys = [str(row.get("row_key") or "") for row in requested_rows if row.get("row_key")]
+        if not row_keys:
+            return jsonify({"material_rows": [], "production_rows": []})
+
+        # Rebuild the same HPP/FIFO source map as Profit & Loss, restricted to
+        # exactly the invoice lines included in the export.
+        itemhist_ids = sorted({
+            key.split("|")[3]
+            for key in row_keys
+            if len(key.split("|")) >= 5 and key.split("|")[3]
+        })
+        con = connect_easy_db()
+        cur = con.cursor()
+        selected_keys = set(row_keys)
+        filtered_rows = []
+        for start in range(0, len(itemhist_ids), 300):
+            id_chunk = itemhist_ids[start:start + 300]
+            cur.execute(f"""
+                SELECT {_PROFIT_LOSS_SELECT}, {_stock_code_product_expr(cur)}
+                {_PROFIT_LOSS_FROM}
+                WHERE det.ITEMHISTID IN ({_build_in_clause(id_chunk)})
+                ORDER BY inv.INVOICEDATE, inv.INVOICENO, do1.INVOICENO, det.SEQ
+            """, id_chunk)
+            filtered_rows.extend(row for row in cur.fetchall() if "|".join([
+                str(row[0] or "").strip(), str(row[1] or "").strip(),
+                str(row[12] or "").strip(), str(row[13] or "").strip(),
+                str(row[5] or "").strip(),
+            ]) in selected_keys)
+        fifo_details = _build_fifo_hpp_detail_map(cur, [
+            {"itemhist_id": row[13], "item_no": row[5], "hist_cost": row[11], "txdate": row[14]}
+            for row in filtered_rows if row[13] and row[11]
+        ])
+        spm_costs = _build_profit_loss_spm_cost_map(cur, filtered_rows, fifo_details)
+        source_by_row = {}
+        all_spks = set()
+        for row in filtered_rows:
+            item_no = str(row[5] or "").strip()
+            itemhist_id = str(row[13] or "").strip()
+            row_key = "|".join([
+                str(row[0] or "").strip(), str(row[1] or "").strip(),
+                str(row[12] or "").strip(), itemhist_id, item_no,
+            ])
+            fifo_info = fifo_details.get(itemhist_id, {})
+            detail_rows = fifo_info.get("fifo_details") or []
+            source_spks = list(dict.fromkeys(
+                str(detail.get("no_spk") or "").strip()
+                for detail in detail_rows if str(detail.get("no_spk") or "").strip()
+            ))
+            fifo_qty_by_spk = {}
+            for detail in detail_rows:
+                detail_spk = str(detail.get("no_spk") or "").strip()
+                if detail_spk:
+                    fifo_qty_by_spk[detail_spk] = fifo_qty_by_spk.get(detail_spk, 0.0) + abs(float(detail.get("qty") or 0))
+            gp_refs = list(dict.fromkeys(
+                str(detail.get("ref_no") or "").strip()
+                for detail in detail_rows
+                if detail.get("ref_type") == "GP" and str(detail.get("ref_no") or "").strip()
+            ))
+            all_spks.update(source_spks)
+            source_by_row[row_key] = {
+                "item_no": item_no,
+                "item_name": str(row[16] or "").strip(),
+                "qty": abs(float(row[6] or 0)),
+                "no_spk": source_spks,
+                "fifo_qty_by_spk": fifo_qty_by_spk,
+                "gp_refs": gp_refs,
+                "hpp": float(row[11] or 0),
+                "spm": spm_costs.get(row_key, {}).get("cost"),
+            }
+
+        work_rows = []
+        if all_spks:
+            cur.execute(f"""
+                SELECT w.ID, wo.WONO, w.ITEMNO, COALESCE(w.QUANTITY, 0),
+                       COALESCE(i.ITEMDESCRIPTION, w.JOBDESCRIPTION),
+                       (SELECT FIRST 1 so.PONO FROM SO so WHERE so.SOID = w.SOID),
+                       (SELECT FIRST 1 so.SONO FROM SO so WHERE so.SOID = w.SOID)
+                FROM WO wo
+                JOIN WODET w ON w.WOID = wo.ID
+                LEFT JOIN ITEM i ON i.ITEMNO = w.ITEMNO
+                WHERE wo.WONO IN ({_build_in_clause(sorted(all_spks))})
+            """, sorted(all_spks))
+            for wodet_id, spk, item_no, qty, item_name, po, so in cur.fetchall():
+                work_rows.append({
+                    "wodet_id": int(wodet_id or 0), "no_spk": str(spk or "").strip(),
+                    "item_no": str(item_no or "").strip(), "qty_spk": float(qty or 0),
+                    "item_name": str(item_name or "").strip(),
+                    "no_po": str(po or "").strip(), "no_pesanan": str(so or "").strip(),
+                })
+        work_ids = [row["wodet_id"] for row in work_rows]
+        maps_by_id = _fetch_material_maps_batch(cur, work_rows) if work_rows else {}
+
+        material_rows = []
+        production_rows = []
+        for sale in requested_rows:
+            row_key = str(sale.get("row_key") or "")
+            source = source_by_row.get(row_key)
+            if not source:
+                source_context = {
+                    "row_key": row_key,
+                    "no_faktur": sale.get("no_faktur"),
+                    "no_barang_jadi": sale.get("no_barang"),
+                    "deskripsi_barang_jadi": sale.get("deskripsi_barang"),
+                    "qty_terjual": sale.get("qty"),
+                    "hpp_terjual": sale.get("hpp"),
+                    "status_sumber": "Tidak ditemukan jejak ITEMHIST/FIFO untuk rincian HPP",
+                }
+                material_rows.append(source_context)
+                production_rows.append(source_context)
+                continue
+            matching_jobs = [
+                job for job in work_rows
+                if job["no_spk"] in source["no_spk"] and job["item_no"] == source["item_no"]
+            ] if source["no_spk"] else []
+            if not matching_jobs:
+                note = "Tidak ditemukan GP/SPK sumber pada jejak FIFO HPP"
+                source_context = {"row_key": row_key, "no_faktur": sale.get("no_faktur"), "no_spk": ", ".join(source["no_spk"]), "item_jadi": source["item_no"], "status_sumber": note}
+                material_rows.append(source_context)
+                production_rows.append(source_context)
+                continue
+
+            sold_qty = float(source["qty"] or 0)
+            fifo_source_qty = sum(float(value or 0) for value in source["fifo_qty_by_spk"].values())
+            gp_ref = ", ".join(source["gp_refs"])
+            common = {
+                "row_key": row_key, "no_faktur": sale.get("no_faktur"),
+                "tgl_faktur": sale.get("tgl_faktur"), "no_do": sale.get("no_do"),
+                "no_so": sale.get("no_so"), "no_po": sale.get("no_po"),
+                "no_barang_jadi": source["item_no"], "deskripsi_barang_jadi": source["item_name"],
+                "qty_terjual": sold_qty, "hpp_terjual": float(sale.get("hpp") or 0),
+                "reff_hpp_fifo": gp_ref, "no_spk": ", ".join(source["no_spk"]),
+                "status_sumber": "Rincian estimasi BOM/SPK; HPP utama tetap nilai FIFO pada ITEMHIST",
+            }
+            for job in matching_jobs:
+                maps = maps_by_id.get(job["wodet_id"], {})
+                jobs_for_spk = [candidate for candidate in matching_jobs if candidate["no_spk"] == job["no_spk"]]
+                spk_planned_qty = sum(candidate["qty_spk"] for candidate in jobs_for_spk)
+                sold_qty_from_spk = sold_qty * float(source["fifo_qty_by_spk"].get(job["no_spk"], 0) or 0) / fifo_source_qty if fifo_source_qty else 0
+                sale_ratio = sold_qty_from_spk / spk_planned_qty if spk_planned_qty else 0
+                job_ratio = (job["qty_spk"] / spk_planned_qty) if spk_planned_qty else 0
+                for material_no in sorted(set(maps.get("formula_map", {})) | set(maps.get("spk_map", {})) | set(maps.get("spm_map", {}))):
+                    material = maps.get("formula_map", {}).get(material_no) or maps.get("spk_map", {}).get(material_no) or maps.get("spm_map", {}).get(material_no, {})
+                    formula_material = maps.get("formula_map", {}).get(material_no, {})
+                    spk_material = maps.get("spk_map", {}).get(material_no, {})
+                    formula_material_cost = float(formula_material.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
+                    spk_material_cost = float(spk_material.get("cost") or 0)
+                    allocated_material_cost = (spk_material_cost if spk_material else formula_material_cost) * sale_ratio * job_ratio
+                    material_rows.append({
+                        **common, "material_no": material_no,
+                        "material_name": material.get("name", ""),
+                        "formula_qty_per_spk": float(maps.get("formula_map", {}).get(material_no, {}).get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                        "qty_spk": spk_material.get("qty"),
+                        "qty_material_untuk_penjualan": float(spk_material.get("qty") or 0) * sale_ratio * job_ratio,
+                        "unit": material.get("unit", ""),
+                        "formula_cost_per_spk": float(maps.get("formula_map", {}).get(material_no, {}).get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                        "spk_cost_per_spk": spk_material.get("cost"),
+                        "biaya_material_untuk_penjualan": allocated_material_cost,
+                        "sumber_biaya_alokasi": "SPK" if spk_material else "Formula (estimasi)",
+                        "spm_cost_per_spk": maps.get("spm_map", {}).get(material_no, {}).get("cost"),
+                    })
+                for cost_no in sorted(set(maps.get("formula_production_map", {})) | set(maps.get("spk_production_map", {}))):
+                    formula_cost = maps.get("formula_production_map", {}).get(cost_no, {})
+                    spk_cost = maps.get("spk_production_map", {}).get(cost_no, {})
+                    formula_production_cost = float(formula_cost.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
+                    spk_production_cost = float(spk_cost.get("cost") or 0)
+                    production_rows.append({
+                        **common, "cost_no": cost_no,
+                        "deskripsi_biaya": formula_cost.get("description") or spk_cost.get("description", ""),
+                        "kategori": formula_cost.get("category") or spk_cost.get("category", ""),
+                        "formula_qty": float(formula_cost.get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                        "qty_spk": spk_cost.get("qty"),
+                        "qty_untuk_penjualan": float(spk_cost.get("qty") or 0) * sale_ratio * job_ratio,
+                        "biaya_per_unit_formula": formula_cost.get("unit_cost"),
+                        "biaya_per_unit_spk": spk_cost.get("unit_cost"),
+                        "biaya_formula_per_spk": formula_production_cost,
+                        "biaya_spk_per_spk": spk_cost.get("cost"),
+                        "biaya_produksi_untuk_penjualan": (spk_production_cost if spk_cost else formula_production_cost) * sale_ratio * job_ratio,
+                        "sumber_biaya_alokasi": "SPK" if spk_cost else "Formula (estimasi)",
+                    })
+        return jsonify({"material_rows": material_rows, "production_rows": production_rows})
+    except Exception as exc:
+        app.logger.exception("Gagal mengambil rincian material/biaya produksi Profit & Loss")
+        return jsonify({"message": "Gagal mengambil rincian material/biaya produksi Profit & Loss", "error": str(exc)}), 500
+    finally:
+        if con is not None:
+            con.close()
 
 
 @app.route("/api/profit-loss/remarks", methods=["POST"])

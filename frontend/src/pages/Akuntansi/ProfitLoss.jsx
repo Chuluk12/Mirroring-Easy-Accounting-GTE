@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../../api/client'
-import { exportRowsToXLS } from '../../utils/exportXls'
+import { downloadWorkbookXLS } from '../../utils/exportXls'
 import { withTableSorters } from '../../utils/tableSorters'
 import { useAuth } from '../../context/AuthContext'
 import { filterColumnsByPermission, filterExportColumnsByPermission } from '../../utils/columnPermissions'
@@ -175,56 +175,122 @@ export default function ProfitLoss() {
     fetchData(1, DEFAULT_PAGE_SIZE, '', currentMonth, '')
   }
 
-  const handleExport = () => exportRowsToXLS({
-    fetchRows: async () => {
-      const params = {}
-      if (searchRef.current) params.search = searchRef.current
-      if (dateRangeRef.current?.[0]) params.date_from = dateRangeRef.current[0].format('YYYY-MM-DD')
-      if (dateRangeRef.current?.[1]) params.date_to = dateRangeRef.current[1].format('YYYY-MM-DD')
-      if (marginFilterRef.current) params.margin_filter = marginFilterRef.current
-      const res = await api.get('/api/profit-loss/export', { params })
-      return (res.data.data || []).map((row, index) => ({ no: index + 1, ...row }))
-    },
-    columns: [
-      EXPORT_COLUMNS[0],
-      ...filterExportColumnsByPermission('profit_loss', EXPORT_COLUMNS.slice(1), user),
-    ],
-    filename: 'ProfitLoss',
-    sheetName: 'Profit Loss',
-    useWorkbook: true,
-    message,
-    setExporting,
-    loadingText: 'Mengambil semua data Profit & Loss...',
-    auditModule: 'profit_loss',
-    auditDescription: 'Export Profit & Loss',
-  })
+  const exportWorkbook = async ({ params, filename, description, loadingText }) => {
+    setExporting(true)
+    message.loading({ content: loadingText, key: 'profit-loss-export', duration: 0 })
+    try {
+      const response = await api.get('/api/profit-loss/export', { params, timeout: 90000 })
+      const rows = (response.data.data || []).map((row, index) => ({ no: index + 1, ...row }))
+      if (!rows.length) {
+        message.warning({ content: 'Tidak ada data Profit & Loss untuk diekspor', key: 'profit-loss-export' })
+        return
+      }
+      const detailResponse = await api.post('/api/profit-loss/export-details', {
+        rows: rows.map(row => ({
+          row_key: row.row_key,
+          no_faktur: row.no_faktur,
+          tgl_faktur: row.tgl_faktur,
+          no_do: row.no_do,
+          no_so: row.no_so,
+          no_po: row.no_po,
+          no_barang: row.no_barang,
+          deskripsi_barang: row.deskripsi_barang,
+          qty: row.qty,
+          hpp: row.hpp,
+        })),
+      }, { timeout: 180000 })
+      const mainColumns = [
+        EXPORT_COLUMNS[0],
+        ...filterExportColumnsByPermission('profit_loss', EXPORT_COLUMNS.slice(1), user),
+      ]
+      const materialColumns = [
+        { key: 'no_faktur', label: 'No Faktur' },
+        { key: 'tgl_faktur', label: 'Tanggal Faktur', type: 'date' },
+        { key: 'no_do', label: 'No DO' },
+        { key: 'no_so', label: 'No SO' },
+        { key: 'no_po', label: 'No PO' },
+        { key: 'no_barang_jadi', label: 'No Barang Jadi' },
+        { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
+        { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
+        { key: 'hpp_terjual', label: 'HPP Penjualan', type: 'accounting' },
+        { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
+        { key: 'no_spk', label: 'No SPK Sumber' },
+        { key: 'material_no', label: 'No Material' },
+        { key: 'material_name', label: 'Nama Material' },
+        { key: 'formula_qty_per_spk', label: 'Qty Formula untuk Qty SPK', type: 'number' },
+        { key: 'qty_spk', label: 'Qty Material pada SPK', type: 'number' },
+        { key: 'qty_material_untuk_penjualan', label: 'Alokasi Qty untuk Penjualan', type: 'number' },
+        { key: 'unit', label: 'Satuan' },
+        { key: 'formula_cost_per_spk', label: 'Biaya Formula Material untuk Qty SPK', type: 'accounting' },
+        { key: 'spk_cost_per_spk', label: 'Biaya Material pada SPK', type: 'accounting' },
+        { key: 'biaya_material_untuk_penjualan', label: 'Alokasi Biaya Material ke Penjualan', type: 'accounting' },
+        { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
+        { key: 'spm_cost_per_spk', label: 'Biaya SPM terkait SPK', type: 'accounting' },
+        { key: 'status_sumber', label: 'Keterangan Sumber' },
+      ]
+      const productionColumns = [
+        { key: 'no_faktur', label: 'No Faktur' },
+        { key: 'tgl_faktur', label: 'Tanggal Faktur', type: 'date' },
+        { key: 'no_do', label: 'No DO' },
+        { key: 'no_so', label: 'No SO' },
+        { key: 'no_po', label: 'No PO' },
+        { key: 'no_barang_jadi', label: 'No Barang Jadi' },
+        { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
+        { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
+        { key: 'hpp_terjual', label: 'HPP Penjualan', type: 'accounting' },
+        { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
+        { key: 'no_spk', label: 'No SPK Sumber' },
+        { key: 'cost_no', label: 'No Biaya' },
+        { key: 'deskripsi_biaya', label: 'Deskripsi Biaya Produksi' },
+        { key: 'kategori', label: 'Kategori' },
+        { key: 'formula_qty', label: 'Qty Formula untuk Qty SPK', type: 'number' },
+        { key: 'qty_spk', label: 'Qty pada SPK', type: 'number' },
+        { key: 'qty_untuk_penjualan', label: 'Alokasi Qty untuk Penjualan', type: 'number' },
+        { key: 'biaya_per_unit_formula', label: 'Biaya per Unit Formula', type: 'accounting' },
+        { key: 'biaya_per_unit_spk', label: 'Biaya per Unit SPK', type: 'accounting' },
+        { key: 'biaya_formula_per_spk', label: 'Biaya Formula untuk Qty SPK', type: 'accounting' },
+        { key: 'biaya_spk_per_spk', label: 'Biaya Produksi pada SPK', type: 'accounting' },
+        { key: 'biaya_produksi_untuk_penjualan', label: 'Alokasi Biaya Produksi ke Penjualan', type: 'accounting' },
+        { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
+        { key: 'status_sumber', label: 'Keterangan Sumber' },
+      ]
+      downloadWorkbookXLS([
+        { name: 'Profit Loss', columns: mainColumns, rows },
+        { name: 'Material', columns: materialColumns, rows: detailResponse.data.material_rows || [] },
+        { name: 'Biaya Produksi', columns: productionColumns, rows: detailResponse.data.production_rows || [] },
+      ], filename)
+      try {
+        await api.post('/api/audit/event', {
+          action: 'export', module: 'profit_loss', description,
+          metadata: { filename, rows: rows.length, material_rows: (detailResponse.data.material_rows || []).length, production_rows: (detailResponse.data.production_rows || []).length },
+        })
+      } catch { /* Audit failure does not block an export. */ }
+      message.success({ content: `${rows.length} baris Profit & Loss beserta rincian berhasil diekspor`, key: 'profit-loss-export' })
+    } catch (error) {
+      message.error({ content: error.response?.data?.message || 'Gagal mengekspor Profit & Loss beserta rinciannya', key: 'profit-loss-export' })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleExport = () => {
+    const params = {}
+    if (searchRef.current) params.search = searchRef.current
+    if (dateRangeRef.current?.[0]) params.date_from = dateRangeRef.current[0].format('YYYY-MM-DD')
+    if (dateRangeRef.current?.[1]) params.date_to = dateRangeRef.current[1].format('YYYY-MM-DD')
+    if (marginFilterRef.current) params.margin_filter = marginFilterRef.current
+    return exportWorkbook({ params, filename: 'ProfitLoss', description: 'Export Profit & Loss beserta rincian material dan biaya produksi', loadingText: 'Mengambil data Profit & Loss dan rincian HPP...' })
+  }
 
   const handleMonthlyExport = () => {
     const monthStart = dayjs(`${exportYear}-${String(exportMonth).padStart(2, '0')}-01`).startOf('month')
     const monthEnd = monthStart.endOf('month')
     const monthLabel = MONTH_OPTIONS[exportMonth - 1]?.label || monthStart.format('MMMM')
-    return exportRowsToXLS({
-      fetchRows: async () => {
-        const res = await api.get('/api/profit-loss/export', {
-          params: {
-            date_from: monthStart.format('YYYY-MM-DD'),
-            date_to: monthEnd.format('YYYY-MM-DD'),
-          },
-        })
-        return (res.data.data || []).map((row, index) => ({ no: index + 1, ...row }))
-      },
-      columns: [
-        EXPORT_COLUMNS[0],
-        ...filterExportColumnsByPermission('profit_loss', EXPORT_COLUMNS.slice(1), user),
-      ],
+    return exportWorkbook({
+      params: { date_from: monthStart.format('YYYY-MM-DD'), date_to: monthEnd.format('YYYY-MM-DD') },
       filename: `ProfitLoss_${exportYear}_${String(exportMonth).padStart(2, '0')}`,
-      sheetName: 'Profit Loss',
-      useWorkbook: true,
-      message,
-      setExporting,
-      loadingText: `Mengambil semua data Profit & Loss bulan ${monthLabel} ${exportYear}...`,
-      auditModule: 'profit_loss',
-      auditDescription: `Export Profit & Loss ${monthLabel} ${exportYear}`,
+      description: `Export Profit & Loss ${monthLabel} ${exportYear} beserta rincian material dan biaya produksi`,
+      loadingText: `Mengambil data Profit & Loss dan rincian HPP bulan ${monthLabel} ${exportYear}...`,
     })
   }
 

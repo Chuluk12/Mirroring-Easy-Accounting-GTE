@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Badge, Dropdown, Layout, Menu, Tag, Tooltip, theme } from 'antd'
 import {
+  AuditOutlined,
   BellOutlined,
   CalculatorOutlined,
   CheckCircleOutlined,
@@ -39,6 +40,7 @@ const ROLE_COLOR = {
   produksi: 'purple',
   ppc: 'geekblue',
   akutansi: 'gold',
+  qc: 'purple',
 }
 
 export default function MainLayout() {
@@ -76,9 +78,10 @@ export default function MainLayout() {
   useVisiblePolling(fetchNotif, 30000, canSeeRiwayat, true)
 
   const buildMenuItems = () => {
-    const items = [
-      { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
-    ]
+    const items = []
+    if (hasPermission('dashboard')) {
+      items.push({ key: '/', icon: <DashboardOutlined />, label: 'Dashboard' })
+    }
 
     const persediaanChildren = []
     if (hasPermission('stock')) {
@@ -239,6 +242,18 @@ export default function MainLayout() {
       })
     }
 
+    if (hasPermission('qc') || hasPermission('spk_monitoring')) {
+      items.push({
+        key: 'qc-group',
+        icon: <AuditOutlined />,
+        label: 'QC',
+        children: [
+          { key: '/qc/inpeksi-spk', icon: <AuditOutlined />, label: 'Inpeksi SPK' },
+          { key: '/qc/inspeksi-aqpa', icon: <AuditOutlined />, label: 'Inspeksi AQPA' },
+        ],
+      })
+    }
+
     if (hasPermission('users')) {
       items.push({
         key: 'admin-group',
@@ -261,6 +276,7 @@ export default function MainLayout() {
     if (path.startsWith('/penjualan')) return ['penjualan-group']
     if (path.startsWith('/manufaktur')) return ['manufaktur-group']
     if (path.startsWith('/akuntansi')) return ['akuntansi-group']
+    if (path.startsWith('/qc')) return ['qc-group']
     if (path.startsWith('/siinas')) return ['siinas-group']
     if (path === '/users' || path === '/audit-log') return ['admin-group']
     return []

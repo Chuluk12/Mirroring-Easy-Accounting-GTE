@@ -31,6 +31,8 @@ const DaftarInvoice = lazy(() => import('./pages/Penjualan/DaftarInvoice'))
 // Sub-halaman Manufaktur
 const SPK = lazy(() => import('./pages/Manufaktur/SPK'))
 const MonitoringSPK = lazy(() => import('./pages/Manufaktur/MonitoringSPK'))
+const QC = lazy(() => import('./pages/Manufaktur/QC'))
+const InspeksiAQPA = lazy(() => import('./pages/Manufaktur/InspeksiAQPA'))
 const Formula = lazy(() => import('./pages/Manufaktur/Formula'))
 const MonitoringFormula = lazy(() => import('./pages/Manufaktur/MonitoringFormula'))
 const SPM = lazy(() => import('./pages/Manufaktur/SPM'))
@@ -48,8 +50,20 @@ function PrivateRoute({ children, module }) {
   const { user, loading, hasPermission } = useAuth()
   if (loading) return null
   if (!user) return <Navigate to="/login" />
-  if (module && !hasPermission(module)) return <Navigate to="/" />
+  const hasRequiredModule = Array.isArray(module)
+    ? module.some(item => hasPermission(item))
+    : !module || hasPermission(module)
+  if (!hasRequiredModule) return <Navigate to="/" />
   return children
+}
+
+function HomeRoute() {
+  const { hasPermission } = useAuth()
+  if (hasPermission('dashboard')) return <Dashboard />
+  if (hasPermission('qc') || hasPermission('spk_monitoring')) {
+    return <Navigate to="/qc/inpeksi-spk" replace />
+  }
+  return <Navigate to="/login" replace />
 }
 
 function AppRoutes() {
@@ -58,7 +72,7 @@ function AppRoutes() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/" element={<PrivateRoute><MainLayout /></PrivateRoute>}>
-          <Route index element={<Dashboard />} />
+          <Route index element={<HomeRoute />} />
           <Route path="stock"       element={<PrivateRoute module="stock"><Stock /></PrivateRoute>} />
           <Route path="standarisasi" element={<PrivateRoute module="stock"><Standarisasi /></PrivateRoute>} />
           <Route path="gudang"      element={<PrivateRoute module="gudang"><Gudang /></PrivateRoute>} />
@@ -97,6 +111,10 @@ function AppRoutes() {
           <Route path="manufaktur/standarisasi-harga" element={<PrivateRoute module="spk_standarisasi_harga"><StandarisasiHarga /></PrivateRoute>} />
           <Route path="manufaktur/fifo" element={<PrivateRoute module="spk_fifo"><FIFO /></PrivateRoute>} />
           <Route path="manufaktur" element={<Navigate to="/manufaktur/spk" replace />} />
+
+          {/* Sub-menu QC */}
+          <Route path="qc/inpeksi-spk" element={<PrivateRoute module={['qc', 'spk_monitoring']}><QC /></PrivateRoute>} />
+          <Route path="qc/inspeksi-aqpa" element={<PrivateRoute module={['qc', 'spk_monitoring']}><InspeksiAQPA /></PrivateRoute>} />
 
           {/* Legacy redirect kalau ada link lama ke /spk */}
           <Route path="spk" element={<Navigate to="/manufaktur/spk" replace />} />
