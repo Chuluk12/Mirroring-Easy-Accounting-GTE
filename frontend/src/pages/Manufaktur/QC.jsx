@@ -22,7 +22,7 @@ const MANUAL_FIELDS = [
   { key: 'tahun', label: 'Tahun', type: 'number' },
   { key: 'bulan', label: 'Bulan', type: 'text' },
   { key: 'tanggal', label: 'Tanggal', type: 'number' },
-  { key: 'eksternal_internal', label: 'Eksternal / Internal', type: 'select', options: ['Eksternal', 'Internal'] },
+  { key: 'eksternal_internal', label: 'Eksternal / Internal', type: 'text', calculated: true },
   {
     key: 'department',
     label: 'Department',
@@ -131,6 +131,7 @@ const applyQCFormulas = record => {
   const percentage = value => qtyCek ? (value / qtyCek) * 100 : 0
   return {
     ...record,
+    eksternal_internal: String(record.no_po || '').trim() ? 'External' : 'Internal',
     ok_pct: percentage(hasilOK),
     ng_pct: percentage(hasilNG),
     // Sesuai formula Excel yang diberikan: Non Cek memakai Hasil NG.
@@ -243,6 +244,7 @@ export default function QC() {
   const openEditor = record => {
     setEditingRow(record)
     const draft = Object.fromEntries(EDIT_FIELDS.map(field => [field.key, record[field.key] ?? '']))
+    draft.eksternal_internal = String(record.no_po || '').trim() ? 'External' : 'Internal'
     draft.dept_assessment = String(draft.dept_assessment || '').trim() || 'QC'
     const month = getMonthNumber(record.bulan)
     if (record.tahun && month && record.tanggal) {
@@ -261,7 +263,7 @@ export default function QC() {
     if (!editingRow) return
     setSaving(true)
     try {
-      const payload = applyQCFormulas({ ...manualDraft, qty_barang: editingRow.qty_barang })
+    const payload = applyQCFormulas({ ...manualDraft, no_po: editingRow.no_po, qty_barang: editingRow.qty_barang })
       payload.dept_assessment = String(payload.dept_assessment || '').trim() || 'QC'
       const selectedDate = payload.tanggal_qc ? dayjs(payload.tanggal_qc) : null
       delete payload.tanggal_qc
@@ -363,7 +365,7 @@ export default function QC() {
 
   const renderManualInput = field => {
     const value = field.calculated
-      ? applyQCFormulas({ ...manualDraft, qty_barang: editingRow?.qty_barang })[field.key]
+      ? applyQCFormulas({ ...manualDraft, no_po: editingRow?.no_po, qty_barang: editingRow?.qty_barang })[field.key]
       : manualDraft[field.key]
     if (field.type === 'number') {
       return <InputNumber style={{ width: '100%' }} disabled={field.calculated} value={value === '' ? null : value} onChange={next => setManualDraft(draft => ({ ...draft, [field.key]: next ?? '' }))} />
