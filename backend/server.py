@@ -10878,6 +10878,8 @@ QC_MANUAL_FIELDS = (
     "ng_material", "ng_marking", "checked_by", "assessment_by",
     "dept_assessment", "ng_assessment_pct", "qty_prod_vs_order_status",
     "qty_prod_vs_check_status", "qc_status", "note_admin", "catatan",
+    "no_fpk", "tgl_fpk", "catatan_qc", "catatan_approval",
+    "made_by", "approved_by", "dept_approved",
 )
 
 
@@ -11444,10 +11446,8 @@ def api_qc_report_update(wodet_id):
         return jsonify({"message": "Akses ditolak"}), 403
     try:
         payload = request.get_json(silent=True) or {}
-        manual = {
-            field: payload.get(field, "")
-            for field in QC_MANUAL_FIELDS
-        }
+        if not isinstance(payload, dict):
+            return jsonify({"message": "Data inspeksi tidak valid"}), 400
         source_con = fdb.connect(**DB_CONFIG)
         source_cur = source_con.cursor()
         source_cur.execute("SELECT FIRST 1 ID, QUANTITY FROM WODET WHERE ID = ?", (wodet_id,))
@@ -11455,9 +11455,26 @@ def api_qc_report_update(wodet_id):
         source_con.close()
         if not exists:
             return jsonify({"message": "Baris SPK tidak ditemukan"}), 404
+
+        # Support both the full inspection form and the separate concession form:
+        # each save only patches fields it sends, preserving the other form's data.
+        _ensure_qc_report_manual_table()
+        dashboard_con = connect_dashboard_db()
+        dashboard_cur = dashboard_con.cursor()
+        dashboard_cur.execute(
+            "SELECT manual_data FROM qc_report_manual WHERE wodet_id = ?",
+            (wodet_id,),
+        )
+        previous_row = dashboard_cur.fetchone()
+        dashboard_con.close()
+        try:
+            manual = json.loads(previous_row[0] or "{}") if previous_row else {}
+        except (TypeError, ValueError):
+            manual = {}
+        manual = {field: manual.get(field, "") for field in QC_MANUAL_FIELDS}
+        manual.update({field: payload[field] for field in QC_MANUAL_FIELDS if field in payload})
         manual = _apply_qc_formulas(manual, qty_barang=exists[1])
 
-        _ensure_qc_report_manual_table()
         user = get_current_user()
         con = connect_dashboard_db()
         cur = con.cursor()

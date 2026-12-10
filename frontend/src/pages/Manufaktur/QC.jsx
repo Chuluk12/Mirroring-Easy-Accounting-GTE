@@ -73,6 +73,20 @@ const MANUAL_FIELDS = [
   { key: 'note_admin', label: 'Note Admin', type: 'textarea' },
   { key: 'catatan', label: 'Catatan', type: 'textarea' },
 ]
+const KONSESI_FIELDS = [
+  { key: 'no_fpk', label: 'No FPK', type: 'text' },
+  { key: 'tgl_fpk', label: 'Tgl FPK', type: 'date' },
+  { key: 'catatan_qc', label: 'Catatan QC', type: 'textarea' },
+  { key: 'catatan_approval', label: 'Catatan Approval', type: 'textarea' },
+  { key: 'made_by', label: 'Made by', type: 'text' },
+  { key: 'approved_by', label: 'Approved By', type: 'text' },
+  { key: 'dept_approved', label: 'Dept. Approved', type: 'text' },
+]
+const KONSESI_FORM_FIELDS = [
+  ...KONSESI_FIELDS.slice(0, 2),
+  { key: 'hasil_ng', label: 'Hasil NG', type: 'readonly-number' },
+  ...KONSESI_FIELDS.slice(2),
+]
 
 const QC_MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -117,6 +131,11 @@ const MANUAL_EXPORT_COLUMNS = MANUAL_FIELDS.map(field => ({
   key: field.key,
   label: field.label,
   type: ['date', 'number', 'percent'].includes(field.type) ? field.type : undefined,
+}))
+const KONSESI_EXPORT_COLUMNS = KONSESI_FIELDS.map(field => ({
+  key: field.key,
+  label: field.label,
+  type: field.type === 'date' ? 'date' : undefined,
 }))
 
 const formatDate = value => value ? dayjs(value).format('DD/MM/YYYY') : '-'
@@ -168,6 +187,9 @@ export default function QC() {
   const [pagination, setPagination] = useState({ current: 1, pageSize: DEFAULT_PAGE_SIZE, total: 0 })
   const [editingRow, setEditingRow] = useState(null)
   const [manualDraft, setManualDraft] = useState({})
+  const [konsesiRow, setKonsesiRow] = useState(null)
+  const [konsesiDraft, setKonsesiDraft] = useState({})
+  const [savingKonsesi, setSavingKonsesi] = useState(false)
   const searchRef = useRef('')
   const dateRangeRef = useRef(getCurrentMonthRange())
 
@@ -259,6 +281,28 @@ export default function QC() {
     setManualDraft({})
   }
 
+  const openKonsesiForm = record => {
+    setKonsesiRow(record)
+    setKonsesiDraft(Object.fromEntries(KONSESI_FIELDS.map(field => [field.key, record[field.key] || ''])))
+  }
+
+  const saveKonsesi = async () => {
+    if (!konsesiRow) return
+    setSavingKonsesi(true)
+    try {
+      const payload = Object.fromEntries(KONSESI_FIELDS.map(field => [field.key, konsesiDraft[field.key] || '']))
+      await api.put(`/api/qc/${konsesiRow.wodet_id}`, payload)
+      message.success('Data Form Konsesi berhasil disimpan')
+      setKonsesiRow(null)
+      setKonsesiDraft({})
+      fetchData(pagination.current, pagination.pageSize)
+    } catch (error) {
+      message.error(error.response?.data?.message || 'Gagal menyimpan Form Konsesi')
+    } finally {
+      setSavingKonsesi(false)
+    }
+  }
+
   const saveManualData = async () => {
     if (!editingRow) return
     setSaving(true)
@@ -307,6 +351,7 @@ export default function QC() {
     columns: [
       ...CORE_COLUMNS.map(column => ({ key: column.key, label: column.label, type: column.type === 'status' ? undefined : column.type })),
       ...MANUAL_EXPORT_COLUMNS,
+      ...KONSESI_EXPORT_COLUMNS,
     ],
     filename: 'Inpeksi_SPK',
     sheetName: 'Inpeksi SPK',
@@ -338,7 +383,7 @@ export default function QC() {
         return value || '-'
       },
     })),
-    ...MANUAL_FIELDS.map(field => ({
+    ...[...MANUAL_FIELDS, ...KONSESI_FIELDS].map(field => ({
       title: field.label,
       dataIndex: field.key,
       key: field.key,
@@ -355,10 +400,28 @@ export default function QC() {
     {
       title: 'Aksi',
       key: 'action',
-      width: 105,
+      width: 205,
       fixed: 'right',
       render: (_, record) => (
-        <Button size="small" icon={<EditOutlined />} onClick={() => openEditor(record)}>Input Inspeksi</Button>
+        <Space size={4} wrap={false}>
+          <Button
+            size="small"
+            type="primary"
+            icon={<EditOutlined />}
+            onClick={() => openEditor(record)}
+            title="Isi atau ubah data inspeksi"
+          >
+            Inspeksi
+          </Button>
+          <Button
+            size="small"
+            icon={<AuditOutlined />}
+            onClick={() => openKonsesiForm(record)}
+            title="Isi atau ubah data konsesi"
+          >
+            Konsesi
+          </Button>
+        </Space>
       ),
     },
   ]
@@ -529,6 +592,62 @@ export default function QC() {
                 {EDIT_FIELDS.map(field => (
                   <Col xs={24} sm={12} lg={field.type === 'textarea' ? 24 : 8} key={field.key}>
                     <Form.Item label={field.label}>{renderManualInput(field)}</Form.Item>
+                  </Col>
+                ))}
+              </Row>
+            </Form>
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        title={konsesiRow ? `Form Konsesi — ${konsesiRow.no_spk} / ${konsesiRow.no_barang}` : 'Form Konsesi'}
+        open={Boolean(konsesiRow)}
+        onCancel={() => { if (!savingKonsesi) setKonsesiRow(null) }}
+        onOk={saveKonsesi}
+        confirmLoading={savingKonsesi}
+        okText="Simpan Konsesi"
+        cancelText="Batal"
+        width={720}
+        destroyOnClose
+      >
+        {konsesiRow && (
+          <>
+            <Card size="small" style={{ marginBottom: 16, background: '#f7f9fc' }}>
+              <Space wrap>
+                <Text strong>{konsesiRow.no_spk}</Text>
+                <Text>{konsesiRow.no_barang}</Text>
+                <Text>{konsesiRow.deskripsi_barang}</Text>
+                <Text>{formatNumber(konsesiRow.qty_barang)} {konsesiRow.uom}</Text>
+              </Space>
+            </Card>
+            <Form layout="vertical">
+              <Row gutter={[16, 0]}>
+                {KONSESI_FORM_FIELDS.map(field => (
+                  <Col xs={24} sm={12} key={field.key}>
+                    <Form.Item label={field.label}>
+                      {field.type === 'readonly-number' ? (
+                        <InputNumber style={{ width: '100%' }} value={konsesiRow.hasil_ng === '' || konsesiRow.hasil_ng == null ? null : Number(konsesiRow.hasil_ng)} disabled />
+                      ) : field.type === 'date' ? (
+                        <DatePicker
+                          style={{ width: '100%' }}
+                          format="DD/MM/YYYY"
+                          value={konsesiDraft[field.key] ? dayjs(konsesiDraft[field.key]) : null}
+                          onChange={next => setKonsesiDraft(draft => ({ ...draft, [field.key]: next ? next.format('YYYY-MM-DD') : '' }))}
+                        />
+                      ) : field.type === 'textarea' ? (
+                        <Input.TextArea
+                          rows={3}
+                          value={konsesiDraft[field.key] || ''}
+                          onChange={event => setKonsesiDraft(draft => ({ ...draft, [field.key]: event.target.value }))}
+                        />
+                      ) : (
+                        <Input
+                          value={konsesiDraft[field.key] || ''}
+                          onChange={event => setKonsesiDraft(draft => ({ ...draft, [field.key]: event.target.value }))}
+                        />
+                      )}
+                    </Form.Item>
                   </Col>
                 ))}
               </Row>
