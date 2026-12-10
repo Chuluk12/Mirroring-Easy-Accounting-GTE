@@ -10903,8 +10903,12 @@ def _apply_qc_formulas(manual, qty_barang=None):
     manual["ng_pct"] = (hasil_ng / qty_cek * 100) if qty_cek else 0
     # Mengikuti formula workbook yang diberikan: Non Cek memakai Hasil NG.
     manual["non_cek_pct"] = (hasil_ng / qty_cek * 100) if qty_cek else 0
-    manual["ng_dimensional"] = hasil_ng
-    manual["ng_marking"] = hasil_ng
+    if hasil_ok == qty_cek and hasil_ok != 0:
+        manual["qc_status"] = "100% Good"
+    elif hasil_ng == qty_cek and hasil_ng != 0:
+        manual["qc_status"] = "NG 100%"
+    else:
+        manual["qc_status"] = "NG Partial"
     if qty_barang is not None:
         qty_order = number(qty_barang)
         qty_produksi = number(manual.get("qty_produksi"))
@@ -11478,6 +11482,16 @@ def api_qc_report_update(wodet_id):
             manual = {}
         manual = {field: manual.get(field, "") for field in QC_MANUAL_FIELDS}
         manual.update({field: payload[field] for field in QC_MANUAL_FIELDS if field in payload})
+        try:
+            qty_cek = float(manual.get("qty_cek") or 0)
+            hasil_ok = float(manual.get("hasil_ok") or 0)
+            hasil_ng = float(manual.get("hasil_ng") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"message": "Qty Cek, Hasil OK, dan Hasil NG harus berupa angka"}), 400
+        if hasil_ok < 0 or hasil_ng < 0:
+            return jsonify({"message": "Hasil OK dan Hasil NG tidak boleh kurang dari 0"}), 400
+        if hasil_ok + hasil_ng > qty_cek:
+            return jsonify({"message": "Jumlah Hasil OK dan Hasil NG tidak boleh melebihi Qty Cek"}), 400
         manual = _apply_qc_formulas(manual, qty_barang=exists[1])
 
         user = get_current_user()

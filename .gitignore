@@ -8,6 +8,8 @@ __pycache__/
 .env
 myenv
 frontend/.env
+frontend/.local-https/
+frontend/public/gte-local-test-ca.cer
 backend/.env
 
 *.db

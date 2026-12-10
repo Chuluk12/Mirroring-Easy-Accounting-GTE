@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Badge, Dropdown, Layout, Menu, Tag, Tooltip, theme } from 'antd'
+import { Badge, Drawer, Dropdown, Layout, Menu, Tag, Tooltip, theme } from 'antd'
 import {
   AuditOutlined,
   BellOutlined,
@@ -16,6 +16,7 @@ import {
   ImportOutlined,
   InboxOutlined,
   LogoutOutlined,
+  MenuOutlined,
   PlusCircleOutlined,
   SafetyOutlined,
   SendOutlined,
@@ -46,6 +47,7 @@ const ROLE_COLOR = {
 export default function MainLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [todayCount, setTodayCount] = useState(0)
   const navigate = useNavigate()
   const location = useLocation()
@@ -312,10 +314,44 @@ export default function MainLayout() {
           defaultOpenKeys={getDefaultOpenKeys()}
           items={buildMenuItems()}
           onClick={({ key }) => {
-            if (key.startsWith('/')) navigate(key)
+            if (key.startsWith('/')) {
+              navigate(key)
+              setMobileNavOpen(false)
+            }
           }}
         />
       </Sider>
+
+      <Drawer
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        placement="left"
+        width={248}
+        closable={false}
+        className="easy-mobile-drawer"
+        styles={{ body: { padding: 0, background: '#061a44' } }}
+      >
+        <div className="easy-brand">
+          <div className="easy-brand-panel" />
+          <img src="/logo-gte-horizontal.jpg" alt="Grand Twins Engineering" className="easy-brand-logo" />
+          <div className="easy-brand-copy">
+            <div className="easy-brand-title">GTE Dashboard</div>
+            <div className="easy-brand-subtitle">Internal Monitor</div>
+          </div>
+        </div>
+        <Menu
+          theme="dark"
+          mode="inline"
+          className="easy-menu easy-mobile-menu"
+          selectedKeys={[location.pathname]}
+          defaultOpenKeys={getDefaultOpenKeys()}
+          items={buildMenuItems()}
+          onClick={({ key }) => {
+            if (key.startsWith('/')) navigate(key)
+            setMobileNavOpen(false)
+          }}
+        />
+      </Drawer>
 
       <Layout
         className="easy-main-layout"
@@ -330,6 +366,15 @@ export default function MainLayout() {
           style={{ background: token.colorBgContainer }}
         >
           <div className="easy-header-title">
+            <button
+              type="button"
+              className="easy-icon-button easy-mobile-nav-trigger"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Buka menu navigasi"
+              aria-expanded={mobileNavOpen}
+            >
+              <MenuOutlined />
+            </button>
             <div className="easy-header-mark">
               <DashboardOutlined />
             </div>

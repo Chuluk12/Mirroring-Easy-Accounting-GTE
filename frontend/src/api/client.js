@@ -10,6 +10,10 @@ export const toleranceRequestTimeout = Number.isFinite(configuredToleranceReques
   : DEFAULT_TOLERANCE_REQUEST_TIMEOUT
 
 function getDefaultApiBaseURL() {
+  if (import.meta.env.VITE_LOCAL_HTTPS_PROXY === true) {
+    return ''
+  }
+
   if (typeof window === 'undefined') {
     return `http://localhost:${DEFAULT_API_PORT}`
   }

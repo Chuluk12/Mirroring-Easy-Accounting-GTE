@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Button, Card, Col, DatePicker, Form, Input, InputNumber, message, Modal, Statistic,
+  Button, Card, Col, DatePicker, Empty, Form, Input, InputNumber, message, Modal, Pagination, Statistic,
   Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import {
@@ -54,9 +54,9 @@ const MANUAL_FIELDS = [
   { key: 'ng_pct', label: 'NG (%)', type: 'percent', calculated: true },
   { key: 'non_cek_pct', label: 'Non Cek (%)', type: 'percent', calculated: true },
   { key: 'ng_visual', label: 'NG Visual', type: 'number' },
-  { key: 'ng_dimensional', label: 'NG Dimensional', type: 'number', calculated: true },
+  { key: 'ng_dimensional', label: 'NG Dimensional', type: 'number' },
   { key: 'ng_material', label: 'NG Material', type: 'number' },
-  { key: 'ng_marking', label: 'NG Marking', type: 'number', calculated: true },
+  { key: 'ng_marking', label: 'NG Marking', type: 'number' },
   {
     key: 'checked_by',
     label: 'Checked By.',
@@ -68,7 +68,7 @@ const MANUAL_FIELDS = [
   { key: 'ng_assessment_pct', label: '% NG Assessment', type: 'percent', calculated: true },
   { key: 'qty_prod_vs_order_status', label: 'Qty Prod Vs Qty Order Status', type: 'text', calculated: true },
   { key: 'qty_prod_vs_check_status', label: 'Qty Prod Vs Qty Check Status', type: 'text', calculated: true },
-  { key: 'qc_status', label: 'QC Status', type: 'text' },
+  { key: 'qc_status', label: 'QC Status', type: 'text', calculated: true },
   { key: 'note_admin', label: 'Note Admin', type: 'textarea' },
   { key: 'catatan', label: 'Catatan', type: 'textarea' },
 ]
@@ -185,8 +185,11 @@ const applyQCFormulas = record => {
     ng_pct: percentage(hasilNG),
     // Sesuai formula Excel yang diberikan: Non Cek memakai Hasil NG.
     non_cek_pct: percentage(hasilNG),
-    ng_dimensional: hasilNG,
-    ng_marking: hasilNG,
+    qc_status: hasilOK === qtyCek && hasilOK !== 0
+      ? '100% Good'
+      : hasilNG === qtyCek && hasilNG !== 0
+        ? 'NG 100%'
+        : 'NG Partial',
     qty_prod_vs_order_status: Number(record.qty_barang) === (Number(record.qty_produksi) || 0)
       || Number(record.qty_barang) < (Number(record.qty_produksi) || 0)
       ? 'Complete'
@@ -360,6 +363,13 @@ export default function QC() {
 
   const saveManualData = async () => {
     if (!editingRow) return
+    const qtyCek = Number(manualDraft.qty_cek) || 0
+    const hasilOK = Number(manualDraft.hasil_ok) || 0
+    const hasilNG = Number(manualDraft.hasil_ng) || 0
+    if (hasilOK + hasilNG > qtyCek) {
+      message.error('Jumlah Hasil OK dan Hasil NG tidak boleh melebihi Qty Cek')
+      return
+    }
     setSaving(true)
     try {
     const payload = applyQCFormulas({ ...manualDraft, no_po: editingRow.no_po, qty_barang: editingRow.qty_barang })
@@ -495,7 +505,11 @@ export default function QC() {
       ? applyQCFormulas({ ...manualDraft, no_po: editingRow?.no_po, qty_barang: editingRow?.qty_barang })[field.key]
       : manualDraft[field.key]
     if (field.type === 'number') {
-      return <InputNumber style={{ width: '100%' }} disabled={field.calculated} value={value === '' ? null : value} onChange={next => setManualDraft(draft => ({ ...draft, [field.key]: next ?? '' }))} />
+      const isResultCount = field.key === 'hasil_ok' || field.key === 'hasil_ng'
+      const qtyCek = Number(manualDraft.qty_cek) || 0
+      const otherResult = Number(manualDraft[field.key === 'hasil_ok' ? 'hasil_ng' : 'hasil_ok']) || 0
+      const resultMax = isResultCount ? Math.max(0, qtyCek - otherResult) : undefined
+      return <InputNumber style={{ width: '100%' }} min={0} max={resultMax} disabled={field.calculated} value={value === '' ? null : value} onChange={next => setManualDraft(draft => ({ ...draft, [field.key]: next ?? '' }))} />
     }
     if (field.type === 'percent') return <InputNumber style={{ width: '100%' }} disabled value={value} formatter={number => `${number}%`} />
     if (field.type === 'date' || field.type === 'ymd') {
@@ -515,15 +529,15 @@ export default function QC() {
       <Card
         title={<span><AuditOutlined style={{ marginRight: 8, color: '#1a73e8' }} />Inpeksi SPK</span>}
         extra={(
-          <Space wrap>
+          <Space wrap className="qc-filter-toolbar">
             <RangePicker value={dateRange} onChange={handleDateChange} format="DD/MM/YYYY" allowClear />
             <Search
+              className="qc-search-control"
               allowClear
               value={search}
-              placeholder="Cari SPK, SO, barang..."
+              placeholder="Cari SPK / SO / barang"
               onChange={event => { setSearch(event.target.value); if (!event.target.value) applySearch('') }}
               onSearch={applySearch}
-              style={{ width: 245 }}
             />
             <Button icon={<ReloadOutlined />} onClick={handleReset}>Reset</Button>
             <Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>Export XLS</Button>
@@ -609,7 +623,7 @@ export default function QC() {
             ))}
           </Row>
         </Card>
-        <div style={{ marginTop: 16 }}>
+        <div className="qc-desktop-table" style={{ marginTop: 16 }}>
           <Table
             rowKey="wodet_id"
             size="small"
@@ -626,6 +640,56 @@ export default function QC() {
               showTotal: total => `${total.toLocaleString('id-ID')} baris Inpeksi SPK`,
               onChange: (page, pageSize) => fetchData(page, pageSize),
             }}
+          />
+        </div>
+        <div className="qc-mobile-list" style={{ marginTop: 16 }}>
+          {loading && data.length === 0 ? (
+            <Card loading />
+          ) : data.length === 0 ? (
+            <Empty description="Tidak ada data Inpeksi SPK" />
+          ) : (
+            data.map(record => (
+              <Card key={record.wodet_id} size="small" className="qc-mobile-spk-card">
+                <div className="qc-mobile-spk-heading">
+                  <div>
+                    <Text strong>{record.no_spk}</Text>
+                    <Text type="secondary" className="qc-mobile-spk-date">{formatDate(record.tanggal_spk)}</Text>
+                  </div>
+                  <Tag color={STATUS_COLORS[record.status_spk] || 'default'}>
+                    {record.status_spk || 'Belum dimulai'}
+                  </Tag>
+                </div>
+                <div className="qc-mobile-spk-details">
+                  <div><Text type="secondary">No Barang</Text><Text>{record.no_barang || '-'}</Text></div>
+                  <div><Text type="secondary">Qty</Text><Text>{formatNumber(record.qty_barang)} {record.uom}</Text></div>
+                  <div><Text type="secondary">No. PO</Text><Text>{record.no_po || '-'}</Text></div>
+                  <div><Text type="secondary">No. SO</Text><Text>{record.no_so || '-'}</Text></div>
+                  <div className="qc-mobile-spk-full">
+                    <Text type="secondary">Kategori Produk</Text>
+                    <Text>{record.category_product || '-'}</Text>
+                  </div>
+                  <div className="qc-mobile-spk-full">
+                    <Text type="secondary">Deskripsi</Text>
+                    <Text>{record.deskripsi_barang || '-'}</Text>
+                  </div>
+                </div>
+                <div className="qc-mobile-spk-actions">
+                  <Button size="small" type="primary" icon={<EditOutlined />} onClick={() => openEditor(record)}>Inspeksi</Button>
+                  <Button size="small" icon={<AuditOutlined />} onClick={() => openKonsesiForm(record)}>Konsesi</Button>
+                  <Button size="small" icon={<ExperimentOutlined />} onClick={() => openHydrotestForm(record)}>Hydrotest</Button>
+                </div>
+              </Card>
+            ))
+          )}
+          <Pagination
+            size="small"
+            current={pagination.current}
+            pageSize={pagination.pageSize}
+            total={pagination.total}
+            showSizeChanger
+            pageSizeOptions={[10, 20, 50, 100]}
+            showTotal={total => `${total.toLocaleString('id-ID')} baris`}
+            onChange={(page, pageSize) => fetchData(page, pageSize)}
           />
         </div>
       </Card>
