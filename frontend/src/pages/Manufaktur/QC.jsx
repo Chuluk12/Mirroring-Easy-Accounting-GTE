@@ -4,7 +4,7 @@ import {
   Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import {
-  AuditOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, SearchOutlined,
+  AuditOutlined, DownloadOutlined, EditOutlined, ExperimentOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../../api/client'
@@ -17,35 +17,34 @@ const DEFAULT_PAGE_SIZE = 20
 const getCurrentMonthRange = () => [dayjs().startOf('month'), dayjs().endOf('month')]
 const INSPECTOR_OPTIONS = ['Ariswandi', 'Fadil', 'Hasan', 'Iqbal', 'David', 'Roni', 'Nazril', 'Totok', 'Sumadi']
 const ASSESSMENT_OPTIONS = ['Fajar', 'Nurhaq', 'Tutur']
+const DEPARTMENT_OPTIONS = [
+  'Braiding', 'Braiding & Gasketing', 'Fabrication', 'Gasketing',
+  'Gasketing & Fabrication', 'Gasketing & Machining', 'Gasketing & Rubber',
+  'Insulation', 'Insulation & Fabrication', 'Machining', 'Machining & Fabrication',
+  'Metal Bellows', 'Metal Bellows & Fabrication', 'Rubber',
+  'Rubber & Fabrication', 'Rubber & Machining', 'SWG',
+]
+const PRODUCT_CATEGORY_OPTIONS = [
+  'Fabric Expansion Joint', 'Metallic Expansion Joint', 'Rubber Expansion Joint',
+  'Gland Packing', 'Removable Thermal Insulation', 'Graphite Molded',
+  'Gland Packing Molded', 'Metallic Flexible Joint', 'Rubber Flexible Joint',
+  'Spiral Wound Gasket', 'Telescopic', 'O-Ring', 'Miscellanous Metal Products',
+  'Miscellanous Rubber Products', 'Miscellanous Fabric Products',
+  'Miscellanous Polymers Products', 'Nonmetallic Gaskets', 'Metallic Gaskets',
+  'Grooved Metal Gasket', 'Others',
+]
 
 const MANUAL_FIELDS = [
   { key: 'tahun', label: 'Tahun', type: 'number' },
   { key: 'bulan', label: 'Bulan', type: 'text' },
   { key: 'tanggal', label: 'Tanggal', type: 'number' },
   { key: 'eksternal_internal', label: 'Eksternal / Internal', type: 'text', calculated: true },
+  { key: 'category_product', label: 'Kategori Produk', type: 'select', options: PRODUCT_CATEGORY_OPTIONS },
   {
     key: 'department',
     label: 'Department',
     type: 'select',
-    options: [
-      'Braiding',
-      'Braiding & Gasketing',
-      'Fabrication',
-      'Gasketing',
-      'Gasketing & Fabrication',
-      'Gasketing & Machining',
-      'Gasketing & Rubber',
-      'Insulation',
-      'Insulation & Fabrication',
-      'Machining',
-      'Machining & Fabrication',
-      'Metal Bellows',
-      'Metal Bellows & Fabrication',
-      'Rubber',
-      'Rubber & Fabrication',
-      'Rubber & Machining',
-      'SWG',
-    ],
+    options: DEPARTMENT_OPTIONS,
   },
   { key: 'qty_produksi', label: 'Qty Produksi', type: 'number' },
   { key: 'qty_cek', label: 'Qty Cek', type: 'number' },
@@ -87,6 +86,26 @@ const KONSESI_FORM_FIELDS = [
   { key: 'hasil_ng', label: 'Hasil NG', type: 'readonly-number' },
   ...KONSESI_FIELDS.slice(2),
 ]
+const HYDROTEST_FIELDS = [
+  { key: 'kategori_produk_hydrotest', label: 'Kategori Produk Hydrotest', type: 'text' },
+  { key: 'bentuk_barang_hydrotest', label: 'Bentuk Barang Hydrotest', type: 'text' },
+  { key: 'design_pressure', label: 'Design Pressure', type: 'number' },
+  { key: 'hydro_test_bar', label: 'Hydro Test (Bar)', type: 'number' },
+  { key: 'pneumatic_test_report_bar', label: 'Pneumatic Test Report (Bar)', type: 'number' },
+  { key: 'qty_cek2', label: 'QTY CEK2', type: 'number' },
+  { key: 'qty_ok_hydrotest', label: 'QTY OK', type: 'number' },
+  { key: 'qty_ng_hydrotest', label: 'QTY NG', type: 'number' },
+  { key: 'qty_repair_reproduksi', label: 'QTY Repair / Reproduksi', type: 'number' },
+  { key: 'total_qty_setelah_repair_reproduksi', label: 'Total QTY Setelah Repair/Reproduksi', type: 'number' },
+  { key: 'tested_by2', label: 'Tested By.2', type: 'select', options: INSPECTOR_OPTIONS },
+  { key: 'assessment_by83', label: 'Assessment By.83', type: 'select', options: ASSESSMENT_OPTIONS },
+  { key: 'dept_assessment94', label: 'Dept. Assessment94', type: 'select', options: DEPARTMENT_OPTIONS },
+]
+const HYDROTEST_FORM_FIELDS = [
+  { key: 'qty_produk_hydrotest', label: 'QTY Produk', type: 'readonly-number' },
+  { key: 'uom_hydrotest', label: 'UOM', type: 'readonly-text' },
+  ...HYDROTEST_FIELDS,
+]
 
 const QC_MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -118,7 +137,7 @@ const CORE_COLUMNS = [
   { key: 'no_po', label: 'No. PO', type: 'text', width: 145 },
   { key: 'no_so', label: 'No. SO', type: 'text', width: 145 },
   { key: 'tgl_so', label: 'Tgl SO', type: 'date', width: 110 },
-  { key: 'category_product', label: 'Category Product', type: 'text', width: 175 },
+  { key: 'category_product', label: 'Kategori Produk', type: 'text', width: 190 },
   { key: 'no_barang', label: 'No Barang', type: 'text', width: 180 },
   { key: 'deskripsi_barang', label: 'Deskripsi Barang', type: 'text', width: 290 },
   { key: 'keterangan', label: 'Keterangan', type: 'text', width: 220 },
@@ -131,12 +150,21 @@ const MANUAL_EXPORT_COLUMNS = MANUAL_FIELDS.map(field => ({
   key: field.key,
   label: field.label,
   type: ['date', 'number', 'percent'].includes(field.type) ? field.type : undefined,
-}))
+})).filter(field => field.key !== 'category_product')
 const KONSESI_EXPORT_COLUMNS = KONSESI_FIELDS.map(field => ({
   key: field.key,
   label: field.label,
   type: field.type === 'date' ? 'date' : undefined,
 }))
+const HYDROTEST_EXPORT_COLUMNS = [
+  { key: 'qty_produk_hydrotest', label: 'QTY Produk', type: 'number' },
+  { key: 'uom_hydrotest', label: 'UOM' },
+  ...HYDROTEST_FIELDS.map(field => ({
+    key: field.key,
+    label: field.label,
+    type: field.type === 'number' ? 'number' : undefined,
+  })),
+]
 
 const formatDate = value => value ? dayjs(value).format('DD/MM/YYYY') : '-'
 const formatNumber = value => value === null || value === undefined || value === ''
@@ -150,6 +178,8 @@ const applyQCFormulas = record => {
   const percentage = value => qtyCek ? (value / qtyCek) * 100 : 0
   return {
     ...record,
+    qty_produk_hydrotest: record.qty_barang,
+    uom_hydrotest: record.uom,
     eksternal_internal: String(record.no_po || '').trim() ? 'External' : 'Internal',
     ok_pct: percentage(hasilOK),
     ng_pct: percentage(hasilNG),
@@ -190,6 +220,9 @@ export default function QC() {
   const [konsesiRow, setKonsesiRow] = useState(null)
   const [konsesiDraft, setKonsesiDraft] = useState({})
   const [savingKonsesi, setSavingKonsesi] = useState(false)
+  const [hydrotestRow, setHydrotestRow] = useState(null)
+  const [hydrotestDraft, setHydrotestDraft] = useState({})
+  const [savingHydrotest, setSavingHydrotest] = useState(false)
   const searchRef = useRef('')
   const dateRangeRef = useRef(getCurrentMonthRange())
 
@@ -303,6 +336,28 @@ export default function QC() {
     }
   }
 
+  const openHydrotestForm = record => {
+    setHydrotestRow(record)
+    setHydrotestDraft(Object.fromEntries(HYDROTEST_FIELDS.map(field => [field.key, record[field.key] ?? ''])))
+  }
+
+  const saveHydrotest = async () => {
+    if (!hydrotestRow) return
+    setSavingHydrotest(true)
+    try {
+      const payload = Object.fromEntries(HYDROTEST_FIELDS.map(field => [field.key, hydrotestDraft[field.key] ?? '']))
+      await api.put(`/api/qc/${hydrotestRow.wodet_id}`, payload)
+      message.success('Data Form Hydrotest berhasil disimpan')
+      setHydrotestRow(null)
+      setHydrotestDraft({})
+      fetchData(pagination.current, pagination.pageSize)
+    } catch (error) {
+      message.error(error.response?.data?.message || 'Gagal menyimpan Form Hydrotest')
+    } finally {
+      setSavingHydrotest(false)
+    }
+  }
+
   const saveManualData = async () => {
     if (!editingRow) return
     setSaving(true)
@@ -352,6 +407,7 @@ export default function QC() {
       ...CORE_COLUMNS.map(column => ({ key: column.key, label: column.label, type: column.type === 'status' ? undefined : column.type })),
       ...MANUAL_EXPORT_COLUMNS,
       ...KONSESI_EXPORT_COLUMNS,
+      ...HYDROTEST_EXPORT_COLUMNS,
     ],
     filename: 'Inpeksi_SPK',
     sheetName: 'Inpeksi SPK',
@@ -383,7 +439,7 @@ export default function QC() {
         return value || '-'
       },
     })),
-    ...[...MANUAL_FIELDS, ...KONSESI_FIELDS].map(field => ({
+    ...[...MANUAL_FIELDS.filter(field => field.key !== 'category_product'), ...KONSESI_FIELDS, ...HYDROTEST_EXPORT_COLUMNS].map(field => ({
       title: field.label,
       dataIndex: field.key,
       key: field.key,
@@ -400,7 +456,7 @@ export default function QC() {
     {
       title: 'Aksi',
       key: 'action',
-      width: 205,
+      width: 330,
       fixed: 'right',
       render: (_, record) => (
         <Space size={4} wrap={false}>
@@ -420,6 +476,14 @@ export default function QC() {
             title="Isi atau ubah data konsesi"
           >
             Konsesi
+          </Button>
+          <Button
+            size="small"
+            icon={<ExperimentOutlined />}
+            onClick={() => openHydrotestForm(record)}
+            title="Isi atau ubah data hydrotest"
+          >
+            Hydrotest
           </Button>
         </Space>
       ),
@@ -645,6 +709,63 @@ export default function QC() {
                         <Input
                           value={konsesiDraft[field.key] || ''}
                           onChange={event => setKonsesiDraft(draft => ({ ...draft, [field.key]: event.target.value }))}
+                        />
+                      )}
+                    </Form.Item>
+                  </Col>
+                ))}
+              </Row>
+            </Form>
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        title={hydrotestRow ? `Form Hydrotest — ${hydrotestRow.no_spk} / ${hydrotestRow.no_barang}` : 'Form Hydrotest'}
+        open={Boolean(hydrotestRow)}
+        onCancel={() => { if (!savingHydrotest) setHydrotestRow(null) }}
+        onOk={saveHydrotest}
+        confirmLoading={savingHydrotest}
+        okText="Simpan Hydrotest"
+        cancelText="Batal"
+        width={1000}
+        destroyOnClose
+      >
+        {hydrotestRow && (
+          <>
+            <Card size="small" style={{ marginBottom: 16, background: '#f7f9fc' }}>
+              <Space wrap>
+                <Text strong>{hydrotestRow.no_spk}</Text>
+                <Text>{hydrotestRow.no_barang}</Text>
+                <Text>{hydrotestRow.deskripsi_barang}</Text>
+              </Space>
+            </Card>
+            <Form layout="vertical">
+              <Row gutter={[16, 0]}>
+                {HYDROTEST_FORM_FIELDS.map(field => (
+                  <Col xs={24} sm={12} lg={8} key={field.key}>
+                    <Form.Item label={field.label}>
+                      {field.type === 'readonly-number' ? (
+                        <InputNumber style={{ width: '100%' }} value={Number(hydrotestRow.qty_barang) || 0} disabled />
+                      ) : field.type === 'readonly-text' ? (
+                        <Input value={hydrotestRow.uom || ''} disabled />
+                      ) : field.type === 'number' ? (
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          value={hydrotestDraft[field.key] === '' ? null : hydrotestDraft[field.key]}
+                          onChange={value => setHydrotestDraft(draft => ({ ...draft, [field.key]: value ?? '' }))}
+                        />
+                      ) : field.type === 'select' ? (
+                        <Select
+                          allowClear
+                          value={hydrotestDraft[field.key] || undefined}
+                          options={field.options.map(option => ({ value: option, label: option }))}
+                          onChange={value => setHydrotestDraft(draft => ({ ...draft, [field.key]: value || '' }))}
+                        />
+                      ) : (
+                        <Input
+                          value={hydrotestDraft[field.key] || ''}
+                          onChange={event => setHydrotestDraft(draft => ({ ...draft, [field.key]: event.target.value }))}
                         />
                       )}
                     </Form.Item>

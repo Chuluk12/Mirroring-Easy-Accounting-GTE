@@ -10873,13 +10873,18 @@ def api_monitoring_formula():
 
 QC_MANUAL_FIELDS = (
     "tahun", "bulan", "tanggal", "eksternal_internal",
-    "department", "qty_produksi", "qty_cek", "hasil_ok", "hasil_ng",
+    "category_product", "department", "qty_produksi", "qty_cek", "hasil_ok", "hasil_ng",
     "ok_pct", "ng_pct", "non_cek_pct", "ng_visual", "ng_dimensional",
     "ng_material", "ng_marking", "checked_by", "assessment_by",
     "dept_assessment", "ng_assessment_pct", "qty_prod_vs_order_status",
     "qty_prod_vs_check_status", "qc_status", "note_admin", "catatan",
     "no_fpk", "tgl_fpk", "catatan_qc", "catatan_approval",
     "made_by", "approved_by", "dept_approved",
+    "kategori_produk_hydrotest", "bentuk_barang_hydrotest", "design_pressure",
+    "hydro_test_bar", "pneumatic_test_report_bar", "qty_cek2",
+    "qty_ok_hydrotest", "qty_ng_hydrotest", "qty_repair_reproduksi",
+    "total_qty_setelah_repair_reproduksi", "tested_by2", "assessment_by83",
+    "dept_assessment94",
 )
 
 
