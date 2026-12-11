@@ -26,6 +26,7 @@ const DaftarFPB = lazy(() => import('./pages/Pembelian/DaftarFPB'))
 // Sub-halaman Penjualan
 const DaftarPenjualan = lazy(() => import('./pages/Penjualan/DaftarPenjualan'))
 const DaftarPengiriman = lazy(() => import('./pages/Penjualan/DaftarPengiriman'))
+const DaftarDO = lazy(() => import('./pages/Penjualan/DaftarDO'))
 const DaftarInvoice = lazy(() => import('./pages/Penjualan/DaftarInvoice'))
 
 // Sub-halaman Manufaktur
@@ -96,6 +97,7 @@ function AppRoutes() {
           {/* Sub-menu Penjualan */}
           <Route path="penjualan/penjualan"  element={<PrivateRoute module="penjualan_penjualan"><DaftarPenjualan /></PrivateRoute>} />
           <Route path="penjualan/pengiriman" element={<PrivateRoute module="penjualan_pengiriman"><DaftarPengiriman /></PrivateRoute>} />
+          <Route path="penjualan/do"         element={<PrivateRoute module="penjualan_pengiriman"><DaftarDO /></PrivateRoute>} />
           <Route path="penjualan/invoice"    element={<PrivateRoute module="penjualan_invoice"><DaftarInvoice /></PrivateRoute>} />
           <Route path="penjualan" element={<Navigate to="/penjualan/penjualan" replace />} />
 

@@ -364,7 +364,7 @@ MODULE_COLUMNS = {
     "penjualan_do": [
         "no_pengiriman", "tgl_pengiriman", "no_pelanggan", "nama_pelanggan", "no_po",
         "no_pesanan", "tgl_pesanan", "deskripsi", "no_barang", "deskripsi_barang",
-        "qty", "uom", "no_do",
+        "qty", "uom", "no_do", "tanggal", "nilai_faktur", "status",
     ],
     "invoice": [
         "no_faktur", "tgl_faktur", "no_po", "no_pesanan", "no_pengiriman",
@@ -15989,6 +15989,122 @@ def api_penjualan_do_export():
     except Exception as e:
         print(f"Error api_penjualan_do_export: {e}")
         return jsonify({"data": [], "total_rows": 0, "error": str(e)})
+
+
+def _do_register_filters(include_status=True):
+    date_from = request.args.get("date_from", "").strip() or "1900-01-01"
+    date_to = request.args.get("date_to", "").strip() or datetime.now().strftime("%Y-%m-%d")
+    search = request.args.get("search", "").strip()
+    status = request.args.get("status", "Menunggu").strip()
+    clauses = []
+    params = []
+    if include_status and status and status.lower() != "all":
+        clauses.append("r.STATUSNYA = ?")
+        params.append(status)
+    if search:
+        clauses.append("""(
+            pd.PERSONNO CONTAINING ? OR pd.NAME CONTAINING ?
+            OR r.INVOICENO CONTAINING ? OR r.PURCHASEORDERNO CONTAINING ?
+        )""")
+        params.extend([search, search, search, search])
+    return date_from, date_to, " AND ".join(clauses) if clauses else "1 = 1", params
+
+
+def _build_do_register_rows(rows):
+    return [{
+        "no_pelanggan": str(row[0] or "").strip(),
+        "nama_pelanggan": str(row[1] or "").strip(),
+        "no_pengiriman": str(row[2] or "").strip(),
+        "no_po": str(row[3] or "").strip(),
+        "tanggal": str(row[4]) if row[4] else "",
+        "nilai_faktur": float(row[5] or 0),
+        "status": str(row[6] or "").strip(),
+    } for row in rows]
+
+
+@app.route("/api/penjualan-daftar-do")
+@jwt_required()
+def api_penjualan_daftar_do():
+    """Daftar DO ringkas sesuai kolom report DO Pending."""
+    if not check_permission("penjualan"):
+        return jsonify({"message": "Akses ditolak"}), 403
+    con = None
+    try:
+        date_from, date_to, filter_sql, filter_params = _do_register_filters()
+        offset = max(0, int(request.args.get("offset", 0)))
+        limit = min(200, max(1, int(request.args.get("limit", 20))))
+        con = fdb.connect(**DB_CONFIG)
+        cur = con.cursor()
+        from_sql = """
+            FROM ARINVLIST(1, ?, ?, 1) r
+            LEFT JOIN PERSONDATA pd ON pd.ID = r.CUSTOMERID
+        """
+        cur.execute(f"""
+            SELECT FIRST ? SKIP ?
+                pd.PERSONNO, pd.NAME, r.INVOICENO, r.PURCHASEORDERNO,
+                r.INVOICEDATE, r.INVOICEAMOUNT, r.STATUSNYA
+            {from_sql}
+            WHERE {filter_sql}
+            ORDER BY r.INVOICEDATE DESC, r.INVOICENO
+        """, [limit, offset, date_from, date_to] + filter_params)
+        rows = cur.fetchall()
+        cur.execute(f"SELECT COUNT(*) {from_sql} WHERE {filter_sql}", [date_from, date_to] + filter_params)
+        total = int(cur.fetchone()[0] or 0)
+        summary_sql = """SELECT
+                COUNT(*),
+                SUM(CASE WHEN r.STATUSNYA = 'Menunggu' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN r.STATUSNYA = 'Diproses' THEN 1 ELSE 0 END),
+                SUM(COALESCE(r.INVOICEAMOUNT, 0))
+            """
+        _, _, summary_filter_sql, summary_filter_params = _do_register_filters(include_status=False)
+        cur.execute(
+            summary_sql + from_sql + f" WHERE {summary_filter_sql}",
+            [date_from, date_to] + summary_filter_params,
+        )
+        summary_row = cur.fetchone() or (0, 0, 0, 0)
+        summary = {
+            "total": int(summary_row[0] or 0),
+            "menunggu": int(summary_row[1] or 0),
+            "diproses": int(summary_row[2] or 0),
+            "nilai": float(summary_row[3] or 0),
+        }
+        data = _build_do_register_rows(rows)
+        return jsonify({"data": filter_record_columns("penjualan_do", data), "total": total, "summary": summary})
+    except Exception as e:
+        app.logger.exception("Gagal memuat Daftar DO")
+        return jsonify({"message": "Gagal memuat Daftar DO", "error": str(e)}), 500
+    finally:
+        if con is not None:
+            con.close()
+
+
+@app.route("/api/penjualan-daftar-do/export")
+@jwt_required()
+def api_penjualan_daftar_do_export():
+    """Export semua DO sesuai filter saat ini."""
+    if not check_permission("penjualan"):
+        return jsonify({"message": "Akses ditolak"}), 403
+    con = None
+    try:
+        date_from, date_to, filter_sql, filter_params = _do_register_filters()
+        con = fdb.connect(**DB_CONFIG)
+        cur = con.cursor()
+        cur.execute(f"""
+            SELECT pd.PERSONNO, pd.NAME, r.INVOICENO, r.PURCHASEORDERNO,
+                   r.INVOICEDATE, r.INVOICEAMOUNT, r.STATUSNYA
+            FROM ARINVLIST(1, ?, ?, 1) r
+            LEFT JOIN PERSONDATA pd ON pd.ID = r.CUSTOMERID
+            WHERE {filter_sql}
+            ORDER BY r.INVOICEDATE DESC, r.INVOICENO
+        """, [date_from, date_to] + filter_params)
+        data = _build_do_register_rows(cur.fetchall())
+        return jsonify({"data": filter_record_columns("penjualan_do", data), "total": len(data)})
+    except Exception as e:
+        app.logger.exception("Gagal export Daftar DO")
+        return jsonify({"message": "Gagal export Daftar DO", "error": str(e)}), 500
+    finally:
+        if con is not None:
+            con.close()
 
 
 

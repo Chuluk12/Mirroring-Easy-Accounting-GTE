@@ -167,6 +167,7 @@ export default function MainLayout() {
     }
     if (hasPermission('penjualan_pengiriman')) {
       penjualanChildren.push({ key: '/penjualan/pengiriman', icon: <SendOutlined />, label: 'Daftar Pengiriman' })
+      penjualanChildren.push({ key: '/penjualan/do', icon: <SendOutlined />, label: 'Daftar DO' })
     }
     if (hasPermission('penjualan_invoice')) {
       penjualanChildren.push({ key: '/penjualan/invoice', icon: <FileTextOutlined />, label: 'Daftar Invoice' })
