@@ -141,6 +141,7 @@ export default function DaftarDO() {
       columns: filterExportColumnsByPermission('penjualan_do', DO_COLUMNS, user),
       filename,
       sheetName: 'Daftar DO',
+      useWorkbook: true,
       message,
       setExporting,
       loadingText: 'Mengambil semua data DO sesuai filter...',
