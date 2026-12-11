@@ -197,6 +197,7 @@ export default function ProfitLoss() {
           deskripsi_barang: row.deskripsi_barang,
           qty: row.qty,
           hpp: row.hpp,
+          biaya_formula: row.biaya_formula,
         })),
       }, { timeout: 180000 })
       const mainColumns = [
@@ -212,7 +213,7 @@ export default function ProfitLoss() {
         { key: 'no_barang_jadi', label: 'No Barang Jadi' },
         { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
         { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
-        { key: 'hpp_terjual', label: 'HPP Penjualan', type: 'accounting' },
+        { key: 'hpp_terjual', label: 'Alokasi HPP Barang Jadi', type: 'accounting' },
         { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
         { key: 'no_spk', label: 'No SPK Sumber' },
         { key: 'material_no', label: 'No Material' },
@@ -222,10 +223,11 @@ export default function ProfitLoss() {
         { key: 'qty_material_untuk_penjualan', label: 'Alokasi Qty untuk Penjualan', type: 'number' },
         { key: 'unit', label: 'Satuan' },
         { key: 'formula_cost_per_spk', label: 'Biaya Formula Material untuk Qty SPK', type: 'accounting' },
+        { key: 'biaya_formula_untuk_penjualan', label: 'Alokasi Total Biaya Formula ke Penjualan', type: 'accounting' },
         { key: 'spk_cost_per_spk', label: 'Biaya Material pada SPK', type: 'accounting' },
         { key: 'biaya_material_untuk_penjualan', label: 'Alokasi Biaya Material ke Penjualan', type: 'accounting' },
         { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
-        { key: 'spm_cost_per_spk', label: 'Biaya SPM terkait SPK', type: 'accounting' },
+        { key: 'spm_cost_per_spk', label: 'Alokasi Biaya SPM ke Penjualan', type: 'accounting' },
         { key: 'status_sumber', label: 'Keterangan Sumber' },
       ]
       const productionColumns = [
@@ -237,7 +239,7 @@ export default function ProfitLoss() {
         { key: 'no_barang_jadi', label: 'No Barang Jadi' },
         { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
         { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
-        { key: 'hpp_terjual', label: 'HPP Penjualan', type: 'accounting' },
+        { key: 'hpp_terjual', label: 'Alokasi HPP Barang Jadi', type: 'accounting' },
         { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
         { key: 'no_spk', label: 'No SPK Sumber' },
         { key: 'cost_no', label: 'No Biaya' },
@@ -249,6 +251,7 @@ export default function ProfitLoss() {
         { key: 'biaya_per_unit_formula', label: 'Biaya per Unit Formula', type: 'accounting' },
         { key: 'biaya_per_unit_spk', label: 'Biaya per Unit SPK', type: 'accounting' },
         { key: 'biaya_formula_per_spk', label: 'Biaya Formula untuk Qty SPK', type: 'accounting' },
+        { key: 'biaya_formula_untuk_penjualan', label: 'Alokasi Total Biaya Formula ke Penjualan', type: 'accounting' },
         { key: 'biaya_spk_per_spk', label: 'Biaya Produksi pada SPK', type: 'accounting' },
         { key: 'biaya_produksi_untuk_penjualan', label: 'Alokasi Biaya Produksi ke Penjualan', type: 'accounting' },
         { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
