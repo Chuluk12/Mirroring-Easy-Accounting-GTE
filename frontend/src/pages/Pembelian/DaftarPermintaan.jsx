@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Table, Input, Card, Badge, DatePicker, Select, Row, Col, Statistic, Space, Button, Tooltip, Typography } from 'antd'
+import { Table, Input, Card, Badge, DatePicker, Select, Row, Col, Statistic, Space, Button, Tooltip, Typography, message } from 'antd'
 import { FileExcelOutlined, SearchOutlined, ReloadOutlined, FileTextOutlined, ClockCircleOutlined, CheckCircleOutlined, ShoppingCartOutlined } from '@ant-design/icons'
 import api from '../../api/client'
 import { exportRowsToXLS } from '../../utils/exportXls'
@@ -13,6 +13,10 @@ const { Search } = Input
 const { RangePicker } = DatePicker
 const { Text } = Typography
 const getCurrentMonthRange = () => [dayjs().startOf('month'), dayjs().endOf('month')]
+const MONTH_OPTIONS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+].map((label, index) => ({ value: index + 1, label }))
 const PERMINTAAN_EXPORT_COLS = [
   { key: 'no_barang', label: 'No Barang' },
   { key: 'deskripsi_barang', label: 'Deskripsi Barang' },
@@ -45,6 +49,8 @@ export default function DaftarPermintaan() {
   const [pagination, setPagination] = useState({ current: 1, pageSize: 20, total: 0 })
   const [stats, setStats]       = useState({ total: 0, menunggu: 0, dipesan: 0, diterima: 0 })
   const [dateRange, setDateRange] = useState(getCurrentMonthRange)
+  const [exportYear, setExportYear] = useState(dayjs().year())
+  const [exportMonth, setExportMonth] = useState(dayjs().month() + 1)
   const [statusFilter, setStatusFilter] = useState('')
   const [search, setSearch]     = useState('')
   const [exporting, setExporting] = useState(false)
@@ -112,24 +118,37 @@ export default function DaftarPermintaan() {
     setSearch(''); setDateRange(currentMonth); setStatusFilter('')
     fetchData(1, 20, '', currentMonth, '')
   }
-  const handleExport = () => exportRowsToXLS({
+  const runExport = ({ dates, searchVal = '', statusVal = '', filename }) => exportRowsToXLS({
     fetchRows: async () => {
       const params = {}
-      if (searchRef.current) params.search = searchRef.current
-      if (statusRef.current) params.status = statusRef.current
-      if (dateRangeRef.current?.[0]) params.date_from = dateRangeRef.current[0].format('YYYY-MM-DD')
-      if (dateRangeRef.current?.[1]) params.date_to = dateRangeRef.current[1].format('YYYY-MM-DD')
+      if (searchVal) params.search = searchVal
+      if (statusVal) params.status = statusVal
+      if (dates?.[0]) params.date_from = dates[0].format('YYYY-MM-DD')
+      if (dates?.[1]) params.date_to = dates[1].format('YYYY-MM-DD')
       const res = await api.get('/api/permintaan/export', { params })
       return (res.data.data || []).map((row, index) => ({ no: index + 1, ...row }))
     },
     columns: [
       ...filterExportColumnsByPermission('permintaan', PERMINTAAN_EXPORT_COLS, user),
     ],
-    filename: 'DaftarPermintaan',
+    filename,
     sheetName: 'Daftar Permintaan',
-    message: undefined,
+    message,
     setExporting,
   })
+  const handleExport = () => runExport({
+    dates: dateRangeRef.current,
+    searchVal: searchRef.current,
+    statusVal: statusRef.current,
+    filename: 'DaftarPermintaan',
+  })
+  const handleMonthlyExport = () => {
+    const monthStart = dayjs(`${exportYear}-${String(exportMonth).padStart(2, '0')}-01`).startOf('month')
+    runExport({
+      dates: [monthStart, monthStart.endOf('month')],
+      filename: `Daftar_Permintaan_${exportYear}_${String(exportMonth).padStart(2, '0')}`,
+    })
+  }
 
   const statusMap = { 'Menunggu': 'warning', 'Sudah Dipesan': 'processing', 'Diterima Sebagian': 'processing', 'Sudah Diterima': 'success', 'Selesai': 'default' }
 
@@ -184,7 +203,23 @@ export default function DaftarPermintaan() {
             <Search placeholder="Cari PR / PO / barang / vendor..." allowClear value={search} style={{ width: 260 }}
               prefix={<SearchOutlined />} onSearch={handleSearch}
               onChange={e => { setSearch(e.target.value); if (!e.target.value) handleSearch('') }} />
+            <Select
+              aria-label="Tahun export bulanan Daftar Permintaan"
+              value={exportYear}
+              onChange={setExportYear}
+              style={{ width: 100 }}
+              options={Array.from({ length: Math.max(dayjs().year() - 2023 + 1, 1) }, (_, index) => 2023 + index)
+                .map(year => ({ value: year, label: String(year) }))}
+            />
+            <Select
+              aria-label="Bulan export bulanan Daftar Permintaan"
+              value={exportMonth}
+              onChange={setExportMonth}
+              style={{ width: 120 }}
+              options={MONTH_OPTIONS}
+            />
             <Button icon={<ReloadOutlined />} onClick={handleReset}>Reset</Button>
+            <Button icon={<FileExcelOutlined />} loading={exporting} onClick={handleMonthlyExport}>Export Per Bulan</Button>
             <Button
               type="primary"
               icon={<FileExcelOutlined />}

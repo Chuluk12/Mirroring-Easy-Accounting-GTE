@@ -6180,7 +6180,13 @@ def _fetch_permintaan_report_rows(cur, search="", date_from="", date_to="", stat
         po_received = float(row[26] or 0)
         po_closed = bool(row[25])
         unit_price = float(row[16] or 0) if row[16] is not None else None
-        discount = float(row[17] or 0)
+        try:
+            discount = float(row[17] or 0)
+        except (TypeError, ValueError):
+            # Some Easy records store a non-numeric marker (for example "#41")
+            # in ITEMDISCPC. Treat an invalid marker as no discount so export
+            # can still include the PO line.
+            discount = 0
         if pr_closed:
             status_pr = "Selesai"
         elif qty_received_pr > 0 and qty_ordered > 0 and qty_received_pr >= qty_ordered:
@@ -6241,7 +6247,7 @@ def api_permintaan():
         return jsonify({"message": "Akses ditolak"}), 403
     con = None
     try:
-        con = fdb.connect(**DB_CONFIG)
+        con = fdb.connect(**DB_CONFIG, charset="UTF8")
         data = _fetch_permintaan_report_rows(
             con.cursor(), request.args.get("search", ""), request.args.get("date_from", ""),
             request.args.get("date_to", ""), request.args.get("status", ""),
@@ -6322,7 +6328,7 @@ def api_permintaan_export():
         return jsonify({"message": "Akses ditolak"}), 403
     con = None
     try:
-        con = fdb.connect(**DB_CONFIG)
+        con = fdb.connect(**DB_CONFIG, charset="UTF8")
         data = _fetch_permintaan_report_rows(
             con.cursor(), request.args.get("search", ""), request.args.get("date_from", ""),
             request.args.get("date_to", ""), request.args.get("status", ""),
