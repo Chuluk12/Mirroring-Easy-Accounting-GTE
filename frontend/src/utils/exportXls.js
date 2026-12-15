@@ -34,15 +34,20 @@ const xmlCell = (row, column, header = false) => {
     if (!dateValue?.isValid()) return '<Cell ss:StyleID="Date"><Data ss:Type="String"></Data></Cell>'
     return `<Cell ss:StyleID="Date"><Data ss:Type="DateTime">${dateValue.format('YYYY-MM-DD')}T00:00:00</Data></Cell>`
   }
+  if (column.type === 'general') {
+    const value = rawValue ?? ''
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return `<Cell ss:StyleID="General"><Data ss:Type="Number">${value}</Data></Cell>`
+    }
+    return `<Cell ss:StyleID="General"><Data ss:Type="String">${escapeCell(value)}</Data></Cell>`
+  }
   const value = formatValue(row, column)
-  if (column.type === 'number' || column.type === 'accounting' || column.type === 'general' || column.type === 'percent') {
+  if (column.type === 'number' || column.type === 'accounting' || column.type === 'percent') {
     const styleId = column.type === 'accounting'
       ? 'Accounting'
-      : column.type === 'general'
-        ? 'General'
-        : column.type === 'percent'
-          ? 'Percent'
-          : 'Number'
+      : column.type === 'percent'
+        ? 'Percent'
+        : 'Number'
     return `<Cell ss:StyleID="${styleId}"><Data ss:Type="Number">${Number(value || 0)}</Data></Cell>`
   }
   return `<Cell ss:StyleID="Text"><Data ss:Type="String">${escapeCell(value)}</Data></Cell>`

@@ -20,13 +20,13 @@ const MONTH_OPTIONS = [
 const PERMINTAAN_EXPORT_COLS = [
   { key: 'no_barang', label: 'No Barang' },
   { key: 'deskripsi_barang', label: 'Deskripsi Barang' },
-  { key: 'qty', label: 'Qty PR', type: 'number' },
+  { key: 'qty', label: 'Qty PR' },
   { key: 'unit', label: 'Uom PR' },
   { key: 'no_permintaan', label: 'No PR' },
   { key: 'tgl_permintaan', label: 'Tgl PR', type: 'date' },
   { key: 'deskripsi_pr', label: 'Deskripsi PR' },
   { key: 'status_pr', label: 'Status PR' },
-  { key: 'qty_po', label: 'Qty PO', type: 'number' },
+  { key: 'qty_po', label: 'Qty PO' },
   { key: 'unit_po', label: 'Uom PO' },
   { key: 'no_po', label: 'No PO' },
   { key: 'tgl_po', label: 'Tgl PO', type: 'date' },
@@ -40,7 +40,7 @@ const PERMINTAAN_EXPORT_COLS = [
   { key: 'negara_pemasok', label: 'Negara Pemasok' },
   { key: 'kurs', label: 'Kurs', type: 'number' },
   { key: 'akun_persediaan', label: 'Akun Persediaan' },
-]
+].map(column => ({ type: 'general', ...column }))
 
 export default function DaftarPermintaan() {
   const { user } = useAuth()
@@ -133,6 +133,7 @@ export default function DaftarPermintaan() {
     ],
     filename,
     sheetName: 'Daftar Permintaan',
+    useWorkbook: true,
     message,
     setExporting,
   })
