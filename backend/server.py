@@ -322,9 +322,11 @@ MODULE_COLUMNS = {
         "txdate", "itemno", "description", "txtype", "quantity", "unit", "keterangan",
     ],
     "permintaan": [
-        "no_permintaan", "tgl_permintaan", "tgl_target", "deskripsi", "no_barang",
-        "deskripsi_barang", "qty", "qty_ordered", "qty_received", "unit", "no_po",
-        "status", "status_color",
+        "no_permintaan", "tgl_permintaan", "deskripsi_pr", "status_pr", "no_barang", "deskripsi_barang",
+        "qty", "unit", "no_po", "tgl_po", "qty_po", "unit_po", "vendor",
+        "harga_satuan", "total_pesanan", "status_po", "target_diterima",
+        "tgl_diterima", "no_bpb", "negara_pemasok", "kurs", "akun_persediaan",
+        "deskripsi",
     ],
     "pembelian": [
         "no_pembelian", "tgl_pembelian", "tgl_ekspetasi",
@@ -6112,125 +6114,146 @@ def api_pemasok_set_suspended(person_id):
         return jsonify({"message": "Gagal mengubah status pemasok", "error": str(e)}), 500
 
 
+def _fetch_permintaan_report_rows(cur, search="", date_from="", date_to="", status="", limit=None, offset=0):
+    conditions = ["rd.ITEMNO IS NOT NULL"]
+    params = []
+    if search:
+        conditions.append("""(
+            LOWER(r.REQNO) CONTAINING LOWER(?) OR LOWER(r.DESCRIPTION) CONTAINING LOWER(?)
+            OR LOWER(rd.ITEMNO) CONTAINING LOWER(?) OR LOWER(rd.ITEMOVDESC) CONTAINING LOWER(?)
+            OR LOWER(po.PONO) CONTAINING LOWER(?) OR LOWER(v.NAME) CONTAINING LOWER(?)
+        )""")
+        params.extend([search] * 6)
+    if date_from:
+        conditions.append("r.REQDATE >= ?")
+        params.append(date_from)
+    if date_to:
+        conditions.append("r.REQDATE <= ?")
+        params.append(date_to)
+    if status == "menunggu":
+        conditions.append("COALESCE(rd.QTYORDERED, 0) = 0 AND COALESCE(rd.QTYRECEIVED, 0) = 0 AND COALESCE(rd.CLOSED, 0) = 0")
+    elif status == "dipesan":
+        conditions.append("COALESCE(rd.QTYORDERED, 0) > 0 AND COALESCE(rd.QTYRECEIVED, 0) = 0")
+    elif status == "diterima":
+        conditions.append("COALESCE(rd.QTYRECEIVED, 0) > 0")
+    where_sql = " AND ".join(conditions)
+    select_sql = f"""
+        SELECT {'FIRST ? SKIP ?' if limit is not None else ''}
+            r.REQNO, r.REQDATE, rd.REQDATE, r.DESCRIPTION, rd.ITEMNO,
+            COALESCE(NULLIF(TRIM(rd.ITEMOVDESC), ''), i.ITEMDESCRIPTION),
+            rd.QUANTITY, rd.ITEMUNIT, rd.QTYORDERED, rd.QTYRECEIVED, rd.CLOSED,
+            po.PONO, po.PODATE, pd.QUANTITY, pd.ITEMUNIT, v.NAME,
+            pd.UNITPRICE, pd.ITEMDISCPC, po.EXPECTED, po.RATE, v.COUNTRY,
+            cy.CURRENCYNAME, cy.CURRENCYSYMBOL, i.INVENTORYGLACCNT, ga.ACCOUNTNAME,
+            po.CLOSED, pd.QTYRECV, received.TGL_DITERIMA, received.NO_BPB
+        FROM REQUISITION r
+        JOIN REQUISITIONDET rd ON rd.REQID = r.REQID
+        LEFT JOIN ITEM i ON i.ITEMNO = rd.ITEMNO
+        LEFT JOIN PODET pd ON pd.REQID = rd.REQID AND pd.REQSEQ = rd.SEQ
+        LEFT JOIN PO po ON po.POID = pd.POID
+        LEFT JOIN PERSONDATA v ON v.ID = po.VENDORID
+        LEFT JOIN CURRENCY cy ON cy.CURRENCYID = v.CURRENCYID
+        LEFT JOIN GLACCNT ga ON ga.GLACCOUNT = i.INVENTORYGLACCNT
+        LEFT JOIN (
+            SELECT det.POID, det.POSEQ, MAX(ih.TXDATE) AS TGL_DITERIMA,
+                   LIST(DISTINCT ai.INVOICENO, ', ') AS NO_BPB
+            FROM APITMDET det
+            JOIN ITEMHIST ih ON ih.ITEMHISTID = det.ITEMHISTID AND ih.TXTYPE = 'P'
+            JOIN APINV ai ON ai.APINVOICEID = det.APINVOICEID
+            WHERE det.POID IS NOT NULL AND det.POSEQ IS NOT NULL
+            GROUP BY det.POID, det.POSEQ
+        ) received ON received.POID = pd.POID AND received.POSEQ = pd.SEQ
+        WHERE {where_sql}
+        ORDER BY r.REQDATE DESC, r.REQNO, rd.SEQ, po.PODATE, po.PONO
+    """
+    if limit is not None:
+        cur.execute(select_sql, [limit, offset] + params)
+    else:
+        cur.execute(select_sql, params)
+
+    data = []
+    for row in cur.fetchall():
+        qty_ordered = float(row[8] or 0)
+        qty_received_pr = float(row[9] or 0)
+        pr_closed = bool(row[10])
+        po_qty = float(row[13] or 0) if row[13] is not None else None
+        po_received = float(row[26] or 0)
+        po_closed = bool(row[25])
+        unit_price = float(row[16] or 0) if row[16] is not None else None
+        discount = float(row[17] or 0)
+        if pr_closed:
+            status_pr = "Selesai"
+        elif qty_received_pr > 0 and qty_ordered > 0 and qty_received_pr >= qty_ordered:
+            status_pr = "Sudah Diterima"
+        elif qty_ordered > 0:
+            status_pr = "Sudah Dipesan"
+        else:
+            status_pr = "Menunggu"
+        if not row[11]:
+            status_po = ""
+        elif po_qty is not None and po_qty > 0 and po_received >= po_qty:
+            status_po = "Sudah Diterima"
+        elif po_closed:
+            status_po = "Selesai"
+        elif po_received > 0:
+            status_po = "Diterima Sebagian"
+        else:
+            status_po = "Menunggu"
+        po_total = round(po_qty * unit_price * (1 - discount / 100), 2) if po_qty is not None and unit_price is not None else ""
+        data.append({
+            "no_permintaan": str(row[0] or "").strip(),
+            "tgl_permintaan": str(row[1]) if row[1] else "",
+            "deskripsi_pr": str(row[3] or "").strip(),
+            "status_pr": status_pr,
+            "no_barang": str(row[4] or "").strip(),
+            "deskripsi_barang": str(row[5] or "").strip(),
+            "qty": float(row[6] or 0),
+            "unit": str(row[7] or "").strip(),
+            "no_po": str(row[11] or "").strip(),
+            "tgl_po": str(row[12]) if row[12] else "",
+            "qty_po": po_qty if po_qty is not None else "",
+            "unit_po": str(row[14] or "").strip(),
+            "vendor": str(row[15] or "").strip(),
+            "harga_satuan": unit_price if unit_price is not None else "",
+            "total_pesanan": po_total,
+            "status_po": status_po,
+            "target_diterima": str(row[18]) if row[18] else "",
+            "tgl_diterima": str(row[27]) if row[27] else "",
+            "no_bpb": str(row[28] or "").strip(),
+            "negara_pemasok": str(row[20] or "").strip(),
+            "kurs": float(row[19]) if row[19] is not None else "",
+            "mata_uang": str(row[21] or row[22] or "").strip(),
+            "akun_persediaan": " - ".join(v for v in (str(row[23] or "").strip(), str(row[24] or "").strip()) if v),
+            "tgl_target": str(row[2]) if row[2] else "",
+            "deskripsi": str(row[3] or "").strip(),
+            "qty_ordered": qty_ordered,
+            "qty_received": qty_received_pr,
+            "status": status_pr,
+            "status_color": {"Sudah Diterima": "success", "Sudah Dipesan": "processing", "Menunggu": "warning", "Selesai": "default"}.get(status_pr, "default"),
+        })
+    return data
+
+
 @app.route("/api/permintaan")
 @jwt_required()
 def api_permintaan():
     if not check_permission("pembelian"):
         return jsonify({"message": "Akses ditolak"}), 403
+    con = None
     try:
-        search    = request.args.get("search", "")
-        date_from = request.args.get("date_from", "")
-        date_to   = request.args.get("date_to", "")
-        search    = request.args.get("search", "")
-        status    = request.args.get("status", "")
-        search    = request.args.get("search", "")
-        status    = request.args.get("status", "")
-        status    = request.args.get("status", "")  # menunggu / dipesan / diterima
-        offset    = int(request.args.get("offset", 0))
-        limit     = int(request.args.get("limit", 50))
-
         con = fdb.connect(**DB_CONFIG)
-        cur = con.cursor()
-
-        conditions   = ["1=1"]
-        params_where = []
-
-        if search:
-            conditions.append("""(
-                LOWER(r.REQNO)         CONTAINING LOWER(?)
-                OR LOWER(r.DESCRIPTION) CONTAINING LOWER(?)
-                OR LOWER(rd.ITEMNO)    CONTAINING LOWER(?)
-                OR LOWER(rd.ITEMOVDESC) CONTAINING LOWER(?)
-            )""")
-            params_where += [search, search, search, search]
-
-        if date_from:
-            conditions.append("r.REQDATE >= ?")
-            params_where.append(date_from)
-
-        if date_to:
-            conditions.append("r.REQDATE <= ?")
-            params_where.append(date_to)
-
-        # Filter status
-        if status == "menunggu":
-            conditions.append("rd.QTYORDERED = 0 AND rd.QTYRECEIVED = 0 AND rd.CLOSED = 0")
-        elif status == "dipesan":
-            conditions.append("rd.QTYORDERED > 0 AND rd.QTYRECEIVED = 0")
-        elif status == "diterima":
-            conditions.append("rd.QTYRECEIVED > 0")
-
-        where_sql = " AND ".join(conditions)
-
-        cur.execute(f"""
-            SELECT FIRST ? SKIP ?
-                r.REQNO,
-                r.REQDATE,
-                rd.REQDATE         AS TARGET_DATE,
-                r.DESCRIPTION,
-                rd.ITEMNO,
-                rd.ITEMOVDESC,
-                rd.QUANTITY,
-                rd.QTYORDERED,
-                rd.QTYRECEIVED,
-                rd.CLOSED,
-                i.ITEMDESCRIPTION,
-                i.UNIT1,
-                po.PONO
-            FROM REQUISITION r
-            LEFT JOIN REQUISITIONDET rd  ON rd.REQID   = r.REQID
-            LEFT JOIN ITEM i             ON i.ITEMNO   = rd.ITEMNO
-            LEFT JOIN PODET pd           ON pd.REQID   = r.REQID AND pd.REQSEQ = rd.SEQ
-            LEFT JOIN PO po              ON po.POID    = pd.POID
-            WHERE {where_sql}
-              AND rd.ITEMNO IS NOT NULL
-            ORDER BY r.REQDATE DESC, r.REQNO, rd.SEQ
-        """, [limit, offset] + params_where)
-
-        rows = cur.fetchall()
-        con.close()
-
-        def get_status(qty_ordered, qty_received, closed):
-            if closed:
-                return "Selesai"
-            if qty_received and float(qty_received) > 0:
-                return "Sudah Diterima"
-            if qty_ordered and float(qty_ordered) > 0:
-                return "Sudah Dipesan"
-            return "Menunggu"
-
-        def get_status_color(status):
-            return {
-                "Sudah Diterima": "success",
-                "Sudah Dipesan":  "processing",
-                "Menunggu":       "warning",
-                "Selesai":        "default",
-            }.get(status, "default")
-
-        data = []
-        for row in rows:
-            st = get_status(row[7], row[8], row[9])
-            data.append({
-                "no_permintaan":    str(row[0] or "").strip(),
-                "tgl_permintaan":   str(row[1]) if row[1] else "",
-                "tgl_target":       str(row[2]) if row[2] else "",
-                "deskripsi":        str(row[3] or "").strip(),
-                "no_barang":        str(row[4] or "").strip(),
-                "deskripsi_barang": str(row[5] or str(row[10] or "")).strip(),
-                "qty":              float(row[6] or 0),
-                "qty_ordered":      float(row[7] or 0),
-                "qty_received":     float(row[8] or 0),
-                "unit":             str(row[11] or "").strip(),
-                "no_po":            str(row[12] or "").strip(),
-                "status":           st,
-                "status_color":     get_status_color(st),
-            })
-
+        data = _fetch_permintaan_report_rows(
+            con.cursor(), request.args.get("search", ""), request.args.get("date_from", ""),
+            request.args.get("date_to", ""), request.args.get("status", ""),
+            max(1, min(int(request.args.get("limit", 50)), 500)), max(0, int(request.args.get("offset", 0))),
+        )
         return jsonify({"data": filter_record_columns("permintaan", data), "total": len(data)})
-
     except Exception as e:
         print(f"Error api_permintaan: {e}")
-        return jsonify({"data": [], "total": 0, "error": str(e)})
+        return jsonify({"data": [], "total": 0, "error": str(e)}), 500
+    finally:
+        if con:
+            con.close()
 
 
 @app.route("/api/permintaan/summary")
@@ -6297,99 +6320,21 @@ def api_permintaan_summary():
 def api_permintaan_export():
     if not check_permission("pembelian"):
         return jsonify({"message": "Akses ditolak"}), 403
+    con = None
     try:
-        search    = request.args.get("search", "")
-        date_from = request.args.get("date_from", "")
-        date_to   = request.args.get("date_to", "")
-        status    = request.args.get("status", "")
-
         con = fdb.connect(**DB_CONFIG)
-        cur = con.cursor()
-
-        conditions   = ["rd.ITEMNO IS NOT NULL"]
-        params_where = []
-
-        if search:
-            conditions.append("""(
-                LOWER(r.REQNO)         CONTAINING LOWER(?)
-                OR LOWER(r.DESCRIPTION) CONTAINING LOWER(?)
-                OR LOWER(rd.ITEMNO)    CONTAINING LOWER(?)
-                OR LOWER(rd.ITEMOVDESC) CONTAINING LOWER(?)
-            )""")
-            params_where += [search, search, search, search]
-
-        if date_from:
-            conditions.append("r.REQDATE >= ?")
-            params_where.append(date_from)
-
-        if date_to:
-            conditions.append("r.REQDATE <= ?")
-            params_where.append(date_to)
-
-        if status == "menunggu":
-            conditions.append("rd.QTYORDERED = 0 AND rd.QTYRECEIVED = 0 AND rd.CLOSED = 0")
-        elif status == "dipesan":
-            conditions.append("rd.QTYORDERED > 0 AND rd.QTYRECEIVED = 0")
-        elif status == "diterima":
-            conditions.append("rd.QTYRECEIVED > 0")
-
-        where_sql = " AND ".join(conditions)
-        cur.execute(f"""
-            SELECT
-                r.REQNO,
-                r.REQDATE,
-                rd.REQDATE,
-                r.DESCRIPTION,
-                rd.ITEMNO,
-                rd.ITEMOVDESC,
-                rd.QUANTITY,
-                rd.QTYORDERED,
-                rd.QTYRECEIVED,
-                rd.CLOSED,
-                i.ITEMDESCRIPTION,
-                i.UNIT1,
-                po.PONO
-            FROM REQUISITION r
-            LEFT JOIN REQUISITIONDET rd  ON rd.REQID   = r.REQID
-            LEFT JOIN ITEM i             ON i.ITEMNO   = rd.ITEMNO
-            LEFT JOIN PODET pd           ON pd.REQID   = r.REQID AND pd.REQSEQ = rd.SEQ
-            LEFT JOIN PO po              ON po.POID    = pd.POID
-            WHERE {where_sql}
-            ORDER BY r.REQDATE DESC, r.REQNO, rd.SEQ
-        """, params_where)
-        rows = cur.fetchall()
-        con.close()
-
-        data = []
-        for row in rows:
-            if row[9]:
-                st = "Selesai"
-            elif row[8] and float(row[8]) > 0:
-                st = "Sudah Diterima"
-            elif row[7] and float(row[7]) > 0:
-                st = "Sudah Dipesan"
-            else:
-                st = "Menunggu"
-            data.append({
-                "no_permintaan":    str(row[0] or "").strip(),
-                "tgl_permintaan":   str(row[1]) if row[1] else "",
-                "tgl_target":       str(row[2]) if row[2] else "",
-                "deskripsi":        str(row[3] or "").strip(),
-                "no_barang":        str(row[4] or "").strip(),
-                "deskripsi_barang": str(row[5] or str(row[10] or "")).strip(),
-                "qty":              float(row[6] or 0),
-                "qty_ordered":      float(row[7] or 0),
-                "qty_received":     float(row[8] or 0),
-                "unit":             str(row[11] or "").strip(),
-                "no_po":            str(row[12] or "").strip(),
-                "status":           st,
-            })
-
+        data = _fetch_permintaan_report_rows(
+            con.cursor(), request.args.get("search", ""), request.args.get("date_from", ""),
+            request.args.get("date_to", ""), request.args.get("status", ""),
+        )
         return jsonify({"data": filter_record_columns("permintaan", data), "total_rows": len(data)})
 
     except Exception as e:
         print(f"Error api_permintaan_export: {e}")
-        return jsonify({"data": [], "total_rows": 0, "error": str(e)})
+        return jsonify({"data": [], "total_rows": 0, "error": str(e)}), 500
+    finally:
+        if con:
+            con.close()
 
 
 @app.route("/api/spm/export")

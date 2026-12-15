@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Table, Input, Card, Badge, DatePicker, Select, Row, Col, Statistic, Space, Button, Tooltip, Tag, Typography } from 'antd'
+import { Table, Input, Card, Badge, DatePicker, Select, Row, Col, Statistic, Space, Button, Tooltip, Typography } from 'antd'
 import { FileExcelOutlined, SearchOutlined, ReloadOutlined, FileTextOutlined, ClockCircleOutlined, CheckCircleOutlined, ShoppingCartOutlined } from '@ant-design/icons'
 import api from '../../api/client'
 import { exportRowsToXLS } from '../../utils/exportXls'
@@ -14,17 +14,28 @@ const { RangePicker } = DatePicker
 const { Text } = Typography
 const getCurrentMonthRange = () => [dayjs().startOf('month'), dayjs().endOf('month')]
 const PERMINTAAN_EXPORT_COLS = [
-  { key: 'no', label: 'No', type: 'number' },
-  { key: 'no_permintaan', label: 'No. Permintaan' },
-  { key: 'tgl_permintaan', label: 'Tgl Permintaan', type: 'date' },
-  { key: 'tgl_target', label: 'Tgl Target', type: 'date' },
-  { key: 'deskripsi', label: 'Deskripsi Transaksi' },
-  { key: 'no_barang', label: 'No. Barang' },
+  { key: 'no_barang', label: 'No Barang' },
   { key: 'deskripsi_barang', label: 'Deskripsi Barang' },
-  { key: 'qty', label: 'Qty', type: 'number' },
-  { key: 'unit', label: 'Unit' },
-  { key: 'no_po', label: 'No. PO' },
-  { key: 'status', label: 'Status' },
+  { key: 'qty', label: 'Qty PR', type: 'number' },
+  { key: 'unit', label: 'Uom PR' },
+  { key: 'no_permintaan', label: 'No PR' },
+  { key: 'tgl_permintaan', label: 'Tgl PR', type: 'date' },
+  { key: 'deskripsi_pr', label: 'Deskripsi PR' },
+  { key: 'status_pr', label: 'Status PR' },
+  { key: 'qty_po', label: 'Qty PO', type: 'number' },
+  { key: 'unit_po', label: 'Uom PO' },
+  { key: 'no_po', label: 'No PO' },
+  { key: 'tgl_po', label: 'Tgl PO', type: 'date' },
+  { key: 'vendor', label: 'Vendor' },
+  { key: 'harga_satuan', label: 'Harga Satuan', type: 'accounting' },
+  { key: 'total_pesanan', label: 'Total Pesanan', type: 'accounting' },
+  { key: 'status_po', label: 'Status PO' },
+  { key: 'target_diterima', label: 'Target Diterima', type: 'date' },
+  { key: 'tgl_diterima', label: 'Tgl Diterima', type: 'date' },
+  { key: 'no_bpb', label: 'No BPB' },
+  { key: 'negara_pemasok', label: 'Negara Pemasok' },
+  { key: 'kurs', label: 'Kurs', type: 'number' },
+  { key: 'akun_persediaan', label: 'Akun Persediaan' },
 ]
 
 export default function DaftarPermintaan() {
@@ -112,8 +123,7 @@ export default function DaftarPermintaan() {
       return (res.data.data || []).map((row, index) => ({ no: index + 1, ...row }))
     },
     columns: [
-      PERMINTAAN_EXPORT_COLS[0],
-      ...filterExportColumnsByPermission('permintaan', PERMINTAAN_EXPORT_COLS.slice(1), user),
+      ...filterExportColumnsByPermission('permintaan', PERMINTAAN_EXPORT_COLS, user),
     ],
     filename: 'DaftarPermintaan',
     sheetName: 'Daftar Permintaan',
@@ -121,29 +131,33 @@ export default function DaftarPermintaan() {
     setExporting,
   })
 
-  const statusMap = { 'Menunggu': 'warning', 'Sudah Dipesan': 'processing', 'Sudah Diterima': 'success', 'Selesai': 'default' }
-
-  const serialColumn = {
-    title: 'No',
-    key: 'no',
-    width: 70,
-    fixed: 'left',
-    align: 'center',
-    render: (_, __, index) => ((pagination.current - 1) * pagination.pageSize) + index + 1,
-  }
+  const statusMap = { 'Menunggu': 'warning', 'Sudah Dipesan': 'processing', 'Diterima Sebagian': 'processing', 'Sudah Diterima': 'success', 'Selesai': 'default' }
 
   const columns = [
-    { title: 'No. Permintaan', dataIndex: 'no_permintaan', key: 'no_permintaan', width: 160, fixed: 'left', render: v => <Text strong style={{ color: '#1a73e8' }}>{v}</Text> },
-    { title: 'Tgl Permintaan', dataIndex: 'tgl_permintaan', key: 'tgl_permintaan', width: 130, render: v => v ? <Tag color="blue">{dayjs(v).format('DD/MM/YYYY')}</Tag> : '-' },
-    { title: 'Tgl Target',     dataIndex: 'tgl_target',     key: 'tgl_target',     width: 120, render: v => v ? <Tag color="geekblue">{dayjs(v).format('DD/MM/YYYY')}</Tag> : '-' },
-    { title: 'Deskripsi Transaksi', dataIndex: 'deskripsi', key: 'deskripsi', ellipsis: { showTitle: false }, render: v => <Tooltip title={v}><span style={{ color: '#666' }}>{v || '-'}</span></Tooltip> },
-    { title: 'No. Barang',     dataIndex: 'no_barang',        key: 'no_barang',        width: 180, render: v => <Text code style={{ fontSize: 12 }}>{v || '-'}</Text> },
-    { title: 'Deskripsi Barang', dataIndex: 'deskripsi_barang', key: 'deskripsi_barang', ellipsis: { showTitle: false }, render: v => <Tooltip title={v}><span>{v || '-'}</span></Tooltip> },
-    { title: 'Qty', dataIndex: 'qty', key: 'qty', width: 100, align: 'right', render: (v, r) => `${parseFloat(v || 0).toLocaleString('id-ID')} ${r.unit}` },
-    { title: 'No. PO', dataIndex: 'no_po', key: 'no_po', width: 160, render: v => v ? <Text code>{v}</Text> : <Text type="secondary">-</Text> },
-    { title: 'Status', dataIndex: 'status', key: 'status', width: 150, fixed: 'right', render: (v) => <Badge status={statusMap[v] || 'default'} text={v} /> },
+    { title: 'No Barang', dataIndex: 'no_barang', key: 'no_barang', width: 180, fixed: 'left', render: v => <Text code style={{ fontSize: 12 }}>{v || '-'}</Text> },
+    { title: 'Deskripsi Barang', dataIndex: 'deskripsi_barang', key: 'deskripsi_barang', width: 280, ellipsis: { showTitle: false }, render: v => <Tooltip title={v}><span>{v || '-'}</span></Tooltip> },
+    { title: 'Qty PR', dataIndex: 'qty', key: 'qty', width: 100, align: 'right', render: (v, r) => `${parseFloat(v || 0).toLocaleString('id-ID')} ${r.unit || ''}` },
+    { title: 'Uom PR', dataIndex: 'unit', key: 'unit', width: 90 },
+    { title: 'No PR', dataIndex: 'no_permintaan', key: 'no_permintaan', width: 155, render: v => <Text strong style={{ color: '#1a73e8' }}>{v || '-'}</Text> },
+    { title: 'Tgl PR', dataIndex: 'tgl_permintaan', key: 'tgl_permintaan', width: 115, render: v => v ? dayjs(v).format('DD/MM/YYYY') : '-' },
+    { title: 'Deskripsi PR', dataIndex: 'deskripsi_pr', key: 'deskripsi_pr', width: 240, ellipsis: { showTitle: false }, render: v => <Tooltip title={v}><span>{v || '-'}</span></Tooltip> },
+    { title: 'Status PR', dataIndex: 'status_pr', key: 'status_pr', width: 140, render: v => <Badge status={statusMap[v] || 'default'} text={v || '-'} /> },
+    { title: 'Qty PO', dataIndex: 'qty_po', key: 'qty_po', width: 100, align: 'right', render: (v, r) => v === '' ? '-' : `${parseFloat(v || 0).toLocaleString('id-ID')} ${r.unit_po || ''}` },
+    { title: 'Uom PO', dataIndex: 'unit_po', key: 'unit_po', width: 90, render: v => v || '-' },
+    { title: 'No PO', dataIndex: 'no_po', key: 'no_po', width: 160, render: v => v ? <Text code>{v}</Text> : <Text type="secondary">-</Text> },
+    { title: 'Tgl PO', dataIndex: 'tgl_po', key: 'tgl_po', width: 115, render: v => v ? dayjs(v).format('DD/MM/YYYY') : '-' },
+    { title: 'Vendor', dataIndex: 'vendor', key: 'vendor', width: 210, render: v => v || '-' },
+    { title: 'Harga Satuan', dataIndex: 'harga_satuan', key: 'harga_satuan', width: 145, align: 'right', render: v => v === '' ? '-' : `Rp ${parseFloat(v || 0).toLocaleString('id-ID')}` },
+    { title: 'Total Pesanan', dataIndex: 'total_pesanan', key: 'total_pesanan', width: 155, align: 'right', render: v => v === '' ? '-' : `Rp ${parseFloat(v || 0).toLocaleString('id-ID')}` },
+    { title: 'Status PO', dataIndex: 'status_po', key: 'status_po', width: 145, render: v => v ? <Badge status={statusMap[v] || 'default'} text={v} /> : '-' },
+    { title: 'Target Diterima', dataIndex: 'target_diterima', key: 'target_diterima', width: 135, render: v => v ? dayjs(v).format('DD/MM/YYYY') : '-' },
+    { title: 'Tgl Diterima', dataIndex: 'tgl_diterima', key: 'tgl_diterima', width: 125, render: v => v ? dayjs(v).format('DD/MM/YYYY') : '-' },
+    { title: 'No BPB', dataIndex: 'no_bpb', key: 'no_bpb', width: 140, render: v => v || '-' },
+    { title: 'Negara Pemasok', dataIndex: 'negara_pemasok', key: 'negara_pemasok', width: 140, render: v => v || '-' },
+    { title: 'Kurs', dataIndex: 'kurs', key: 'kurs', width: 100, align: 'right', render: v => v === '' ? '-' : parseFloat(v || 0).toLocaleString('id-ID') },
+    { title: 'Akun Persediaan', dataIndex: 'akun_persediaan', key: 'akun_persediaan', width: 220, render: v => v || '-' },
   ]
-  const visibleColumns = [serialColumn, ...filterColumnsByPermission('permintaan', columns, user)]
+  const visibleColumns = filterColumnsByPermission('permintaan', columns, user)
 
   return (
     <div>
@@ -167,7 +181,7 @@ export default function DaftarPermintaan() {
               ]}
             />
             <RangePicker value={dateRange} format="DD/MM/YYYY" onChange={handleDate} placeholder={['Tgl Dari', 'Tgl Sampai']} style={{ width: 220 }} />
-            <Search placeholder="Cari no. permintaan / barang..." allowClear value={search} style={{ width: 260 }}
+            <Search placeholder="Cari PR / PO / barang / vendor..." allowClear value={search} style={{ width: 260 }}
               prefix={<SearchOutlined />} onSearch={handleSearch}
               onChange={e => { setSearch(e.target.value); if (!e.target.value) handleSearch('') }} />
             <Button icon={<ReloadOutlined />} onClick={handleReset}>Reset</Button>
@@ -187,7 +201,7 @@ export default function DaftarPermintaan() {
           className="permintaan-freeze-table"
           rowKey={(r, i) => `${r.no_permintaan}-${i}`}
           columns={withTableSorters(visibleColumns)} dataSource={data} loading={loading} size="small"
-          scroll={{ x: 1400, y: 'calc(100vh - 340px)' }}
+          scroll={{ x: 3200, y: 'calc(100vh - 340px)' }}
           pagination={{
             ...pagination, showSizeChanger: true,
             pageSizeOptions: ['20', '50', '100'],
