@@ -4,7 +4,7 @@ import {
   Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd'
 import {
-  AuditOutlined, DownloadOutlined, EditOutlined, ExperimentOutlined, ReloadOutlined, SearchOutlined,
+  AuditOutlined, DownloadOutlined, EditOutlined, ExperimentOutlined, EyeOutlined, PrinterOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import api from '../../api/client'
@@ -65,6 +65,7 @@ const MANUAL_FIELDS = [
   },
   { key: 'assessment_by', label: 'Assessment By.', type: 'select', options: ASSESSMENT_OPTIONS },
   { key: 'dept_assessment', label: 'Dept. Assessment', type: 'text' },
+  { key: 'qc_method', label: 'QC Method', type: 'text' },
   { key: 'ng_assessment_pct', label: '% NG Assessment', type: 'percent', calculated: true },
   { key: 'qty_prod_vs_order_status', label: 'Qty Prod Vs Qty Order Status', type: 'text', calculated: true },
   { key: 'qty_prod_vs_check_status', label: 'Qty Prod Vs Qty Check Status', type: 'text', calculated: true },
@@ -226,6 +227,9 @@ export default function QC() {
   const [hydrotestRow, setHydrotestRow] = useState(null)
   const [hydrotestDraft, setHydrotestDraft] = useState({})
   const [savingHydrotest, setSavingHydrotest] = useState(false)
+  const [reportPreviewSpk, setReportPreviewSpk] = useState('')
+  const [reportPreviewRows, setReportPreviewRows] = useState([])
+  const [reportPreviewLoading, setReportPreviewLoading] = useState(false)
   const searchRef = useRef('')
   const dateRangeRef = useRef(getCurrentMonthRange())
 
@@ -429,6 +433,179 @@ export default function QC() {
     useWorkbook: true,
   })
 
+  const openReportPreview = async noSpk => {
+    const selectedSpk = String(noSpk || '').trim()
+    if (!selectedSpk) return
+    setReportPreviewSpk(selectedSpk)
+    setReportPreviewRows([])
+    setReportPreviewLoading(true)
+    try {
+      const rows = []
+      let offset = 0
+      const limit = 100
+      let hasMore = true
+      while (hasMore) {
+        const response = await api.get('/api/qc', {
+          params: { search: selectedSpk, offset, limit },
+        })
+        const batch = (response.data.data || []).filter(row => row.no_spk === selectedSpk)
+        rows.push(...batch.map(applyQCFormulas))
+        const received = (response.data.data || []).length
+        offset += received
+        hasMore = received === limit
+      }
+      setReportPreviewRows(rows)
+      if (!rows.length) message.info(`Belum ada data Inspeksi SPK untuk ${selectedSpk}`)
+    } catch (error) {
+      setReportPreviewSpk('')
+      message.error(error.response?.data?.message || 'Gagal memuat pratinjau laporan Inspeksi SPK')
+    } finally {
+      setReportPreviewLoading(false)
+    }
+  }
+
+  const closeReportPreview = () => {
+    if (reportPreviewLoading) return
+    setReportPreviewSpk('')
+    setReportPreviewRows([])
+  }
+
+  const printReportPreview = () => {
+    const printWindow = window.open('', '_blank', 'width=1200,height=850')
+    if (!printWindow) {
+      message.error('Browser memblokir jendela cetak. Izinkan pop-up lalu coba lagi.')
+      return
+    }
+    const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[char]))
+    const cellNumber = value => value === null || value === undefined || value === '' ? '' : escapeHtml(formatNumber(value))
+    const inspectionDate = previewDates.length === 1
+      ? reportPreviewRows.map(record => {
+        const month = getMonthNumber(record.bulan)
+        return record.tahun && month && record.tanggal
+          ? dayjs(`${record.tahun}-${String(month).padStart(2, '0')}-${String(record.tanggal).padStart(2, '0')}`).format('DD-MMM-YY')
+          : ''
+      }).find(Boolean) || '-'
+      : previewDates.length ? `Beragam (${previewDates.length} tanggal)` : '-'
+    const total = key => reportPreviewRows.reduce((sum, record) => sum + (Number(record[key]) || 0), 0)
+    const qtyCekTotal = total('qty_cek')
+    const pctTotal = key => qtyCekTotal ? `${formatNumber(total(key) / qtyCekTotal * 100)}%` : '0%'
+    const printRows = reportPreviewRows.map((record, index) => `
+      <tr>
+        <td class="center">${index + 1}</td>
+        <td>${escapeHtml(record.no_barang || '')}</td>
+        <td class="description">${escapeHtml(record.deskripsi_barang || '')}</td>
+        <td class="number">${cellNumber(record.qty_barang)}</td>
+        <td class="number">${cellNumber(record.qty_cek)}</td>
+        <td class="number">${cellNumber(record.hasil_ok)}</td>
+        <td class="number">${cellNumber(record.hasil_ng)}</td>
+        <td class="number">${record.ok_pct === '' ? '' : `${escapeHtml(formatNumber(record.ok_pct))}%`}</td>
+        <td class="number">${record.ng_pct === '' ? '' : `${escapeHtml(formatNumber(record.ng_pct))}%`}</td>
+        <td class="number">${cellNumber(record.ng_material)}</td>
+        <td class="number">${cellNumber(record.ng_dimensional)}</td>
+        <td class="number">${cellNumber(record.ng_visual)}</td>
+        <td class="number">${cellNumber(record.ng_marking)}</td>
+        <td>${escapeHtml(record.qc_method || '')}</td>
+        <td>${escapeHtml(record.catatan || '')}</td>
+      </tr>`).join('')
+    const signatureDate = dayjs().format('ddd, DD/MMM/YYYY')
+    const reportHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Laporan QC</title><style>
+      @page {
+        size: A4 landscape; margin: 8mm 6mm 13mm;
+        @bottom-left { content: "FO-QAC-SWG-01 Rev.1\\A Berlaku Mulai: 03-Feb-2026"; white-space: pre; font: 6.4pt Arial, sans-serif; line-height: 1.25; color: #111; vertical-align: top; }
+        @bottom-right { content: "Halaman : " counter(page) "/" counter(pages); font: 6.4pt Arial, sans-serif; color: #111; vertical-align: top; }
+      }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; font-size: 7pt; }
+      .report { width: 100%; }
+      .logo { position: absolute; top: 0; left: 0; width: 27mm; height: 10mm; object-fit: contain; }
+      .title { text-align: center; font-size: 10pt; font-weight: 700; margin: 8mm 0 3mm; }
+      .metadata { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 4mm; }
+      .metadata col:nth-child(1) { width: 19.5%; }
+      .metadata col:nth-child(2) { width: 30.5%; }
+      .metadata col:nth-child(3) { width: 7%; }
+      .metadata col:nth-child(4) { width: 43%; }
+      .metadata td { height: 4.6mm; padding: 0 1mm; vertical-align: middle; }
+      .metadata .label { white-space: nowrap; }
+      .metadata .value { font-weight: 700; }
+      .data { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 6.8pt; }
+      .data col:nth-child(1) { width: 3%; } .data col:nth-child(2) { width: 16.5%; }
+      .data col:nth-child(3) { width: 16.2%; } .data col:nth-child(4) { width: 4%; }
+      .data col:nth-child(5) { width: 4.3%; } .data col:nth-child(6) { width: 3.1%; }
+      .data col:nth-child(7) { width: 3%; } .data col:nth-child(8) { width: 3.2%; }
+      .data col:nth-child(9) { width: 3.3%; } .data col:nth-child(10) { width: 4.8%; }
+      .data col:nth-child(11) { width: 6.3%; } .data col:nth-child(12) { width: 4.9%; }
+      .data col:nth-child(13) { width: 4.8%; } .data col:nth-child(14) { width: 11.3%; }
+      .data col:nth-child(15) { width: 11.3%; }
+      .data th, .data td { border: .35pt solid #555; padding: 1mm .7mm; vertical-align: middle; }
+      .data thead { display: table-header-group; }
+      .data thead th { background: #ebf1de; font-weight: 700; text-align: center; }
+      .data td.description { overflow-wrap: anywhere; line-height: 1.15; }
+      .data .number { text-align: right; white-space: nowrap; }
+      .data .center { text-align: center; }
+      .data tr { break-inside: avoid; page-break-inside: avoid; }
+      .total-row { font-weight: 700; }
+      .signoff-layout { width: 100%; display: grid; grid-template-columns: 52% 44%; column-gap: 4%; align-items: start; margin-top: 5mm; break-inside: avoid; page-break-inside: avoid; }
+      .note-box { border: .35pt solid #555; height: 38mm; padding: 1mm; }
+      .signature-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 6.5mm; font-weight: 700; }
+      .signature-table td { border: .35pt solid #555; padding: .5mm; }
+      .signature-table .sign-title, .signature-table .role { text-align: center; height: 4mm; }
+      .signature-table .signing-space { height: 13mm; }
+      .signature-table .sign-details { height: 10mm; vertical-align: top; font-weight: 400; line-height: 1.6; }
+    </style></head><body><div class="report">
+      <img class="logo" src="${window.location.origin}/qc-report-logo.jpg" />
+      <div class="title">REPORT QC - FINISHED GOODS</div>
+      <table class="metadata"><colgroup><col/><col/><col/><col/></colgroup><tbody>
+        <tr><td class="label">Inspection Doc No.</td><td class="value">${escapeHtml(reportId)}</td><td class="label">QC Report No</td><td class="value">${escapeHtml(qcReportNo)}</td></tr>
+        <tr><td class="label">Inspection Date</td><td class="value">${escapeHtml(inspectionDate)}</td><td class="label">Reference</td><td class="value">${escapeHtml(reportPreviewSpk)}</td></tr>
+        <tr><td class="label">PIC</td><td class="value">${escapeHtml(previewInspectors.join(', ') || '')}</td><td></td><td></td></tr>
+      </tbody></table>
+      <table class="data"><colgroup>${Array.from({ length: 15 }, () => '<col/>').join('')}</colgroup>
+        <thead>
+          <tr><th rowspan="2">Item</th><th rowspan="2">Kode Barang</th><th rowspan="2">Deskripsi Produk</th><th rowspan="2">Qty</th><th rowspan="2">Qty Cek</th><th colspan="2">QC Result</th><th colspan="2">% Result</th><th colspan="4">NG Category</th><th rowspan="2">QC Method</th><th rowspan="2">Catatan</th></tr>
+          <tr><th>OK</th><th>NG</th><th>OK</th><th>NG</th><th>Material</th><th>Dimensional</th><th>Visual</th><th>Marking</th></tr>
+        </thead>
+        <tbody>${printRows}
+          <tr class="total-row"><td colspan="3">TOTAL</td><td class="number">${cellNumber(total('qty_barang'))}</td><td class="number">${cellNumber(qtyCekTotal)}</td><td class="number">${cellNumber(total('hasil_ok'))}</td><td class="number">${cellNumber(total('hasil_ng'))}</td><td class="number">${pctTotal('hasil_ok')}</td><td class="number">${pctTotal('hasil_ng')}</td><td class="number">${cellNumber(total('ng_material'))}</td><td class="number">${cellNumber(total('ng_dimensional'))}</td><td class="number">${cellNumber(total('ng_visual'))}</td><td class="number">${cellNumber(total('ng_marking'))}</td><td colspan="2"></td></tr>
+        </tbody>
+      </table>
+      <div class="signoff-layout">
+        <div class="note-box">Note :<br/>Summary ini di himpun dari nesting cutting dari NC-199-01 sampe dengan NC-199-54</div>
+        <table class="signature-table"><colgroup><col/><col/><col/></colgroup><tbody>
+          <tr><td class="sign-title">Inspected by</td><td class="sign-title">Prepared by</td><td class="sign-title">Reviewed by</td></tr>
+          <tr><td class="role">QC Inspector</td><td class="role">QC Admin</td><td class="role">QC Leader/Supervisor</td></tr>
+          <tr><td class="signing-space"></td><td class="signing-space"></td><td class="signing-space"></td></tr>
+          <tr><td class="sign-details">Name :<br/>Date : ${escapeHtml(signatureDate)}</td><td class="sign-details">Name :<br/>Date : ${escapeHtml(signatureDate)}</td><td class="sign-details">Name :<br/>Date : ${escapeHtml(signatureDate)}</td></tr>
+        </tbody></table>
+      </div>
+    </div></body></html>`
+    printWindow.document.open()
+    printWindow.document.write(reportHtml)
+    printWindow.document.close()
+    printWindow.document.title = `Laporan QC ${reportPreviewSpk}`
+    const triggerPrint = () => window.setTimeout(() => {
+      printWindow.focus()
+      printWindow.print()
+    }, 200)
+    const logo = printWindow.document.querySelector('.logo')
+    if (logo && !logo.complete) {
+      logo.onload = triggerPrint
+      logo.onerror = triggerPrint
+    } else {
+      triggerPrint()
+    }
+  }
+
+  const previewDates = [...new Set(reportPreviewRows.map(record => {
+    const month = getMonthNumber(record.bulan)
+    if (!record.tahun || !month || !record.tanggal) return ''
+    return dayjs(`${record.tahun}-${String(month).padStart(2, '0')}-${String(record.tanggal).padStart(2, '0')}`).format('DD/MM/YYYY')
+  }).filter(Boolean))]
+  const previewInspectors = [...new Set(reportPreviewRows.map(record => String(record.checked_by || '').trim()).filter(Boolean))]
+  const reportId = `GTN-${reportPreviewSpk.replace(/^GTE-/i, '')}`
+  const qcReportNo = `FG-QC-${dayjs().format('YYMMDD')}-01`
+
   const columns = [
     ...CORE_COLUMNS.map(column => ({
       title: column.label,
@@ -466,10 +643,18 @@ export default function QC() {
     {
       title: 'Aksi',
       key: 'action',
-      width: 330,
+      width: 410,
       fixed: 'right',
       render: (_, record) => (
         <Space size={4} wrap={false}>
+          <Button
+            size="small"
+            icon={<EyeOutlined />}
+            onClick={() => openReportPreview(record.no_spk)}
+            title="Pratinjau laporan QC untuk seluruh item pada SPK ini"
+          >
+            Pratinjau
+          </Button>
           <Button
             size="small"
             type="primary"
@@ -630,7 +815,7 @@ export default function QC() {
             loading={loading}
             columns={columns}
             dataSource={data}
-            scroll={{ x: 5900, y: 'calc(100vh - 345px)' }}
+            scroll={{ x: 5980, y: 'calc(100vh - 345px)' }}
             pagination={{
               current: pagination.current,
               pageSize: pagination.pageSize,
@@ -674,6 +859,7 @@ export default function QC() {
                   </div>
                 </div>
                 <div className="qc-mobile-spk-actions">
+                  <Button size="small" icon={<EyeOutlined />} onClick={() => openReportPreview(record.no_spk)}>Pratinjau</Button>
                   <Button size="small" type="primary" icon={<EditOutlined />} onClick={() => openEditor(record)}>Inspeksi</Button>
                   <Button size="small" icon={<AuditOutlined />} onClick={() => openKonsesiForm(record)}>Konsesi</Button>
                   <Button size="small" icon={<ExperimentOutlined />} onClick={() => openHydrotestForm(record)}>Hydrotest</Button>
@@ -693,6 +879,106 @@ export default function QC() {
           />
         </div>
       </Card>
+
+      <Modal
+        title={`Pratinjau Laporan QC — ${reportPreviewSpk}`}
+        open={Boolean(reportPreviewSpk)}
+        onCancel={closeReportPreview}
+        footer={(
+          <Space>
+            <Button type="primary" icon={<PrinterOutlined />} onClick={printReportPreview} disabled={reportPreviewLoading || !reportPreviewRows.length}>
+              Cetak Form
+            </Button>
+            <Button onClick={closeReportPreview}>Tutup</Button>
+          </Space>
+        )}
+        width={1240}
+        destroyOnClose
+        className="qc-report-preview-modal"
+      >
+        {reportPreviewLoading ? (
+          <Card loading />
+        ) : (
+          <div id="qc-spk-report-print" style={{ padding: 12, background: '#fff', color: '#172b4d' }}>
+            <div style={{ textAlign: 'center', fontSize: 20, fontWeight: 700, marginBottom: 18 }}>
+              REPORT QC - FINISHED GOODS
+            </div>
+            <div className="qc-report-meta" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px 18px', marginBottom: 18 }}>
+              {[
+                ['Inspection Doc No.', reportId],
+                ['QC Report No', qcReportNo],
+                ['Inspection Date', previewDates.length === 1 ? previewDates[0] : previewDates.length ? `Beragam: ${previewDates.join(', ')}` : '-'],
+                ['Reference', reportPreviewSpk],
+                ['PIC', previewInspectors.join(', ') || '-'],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <div style={{ color: '#667085', fontSize: 12 }}>{label}</div>
+                  <div style={{ fontWeight: 700 }}>{value}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ overflowX: 'auto', marginBottom: 20 }}>
+              <table style={{ width: '100%', minWidth: 1120, borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr style={{ background: '#eaf0f7', textAlign: 'center' }}>
+                    {['Item', 'Kode Barang', 'Deskripsi Produk', 'Qty', 'Qty Cek'].map(label => (
+                      <th key={label} rowSpan={2} style={{ border: '1px solid #9aa9bd', padding: '8px 6px', whiteSpace: 'nowrap' }}>{label}</th>
+                    ))}
+                    <th colSpan={2} style={{ border: '1px solid #9aa9bd', padding: '8px 6px' }}>QC Result</th>
+                    <th colSpan={2} style={{ border: '1px solid #9aa9bd', padding: '8px 6px' }}>% Result</th>
+                    <th colSpan={4} style={{ border: '1px solid #9aa9bd', padding: '8px 6px' }}>NG Category</th>
+                    {['QC Method', 'Catatan'].map(label => (
+                      <th key={label} rowSpan={2} style={{ border: '1px solid #9aa9bd', padding: '8px 6px', whiteSpace: 'nowrap' }}>{label}</th>
+                    ))}
+                  </tr>
+                  <tr style={{ background: '#f5f8fc', textAlign: 'center' }}>
+                    {['OK', 'NG', 'OK', 'NG', 'Material', 'Dimensional', 'Visual', 'Marking'].map((label, index) => (
+                      <th key={`${label}-${index}`} style={{ border: '1px solid #9aa9bd', padding: '7px 6px', whiteSpace: 'nowrap' }}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {reportPreviewRows.map((record, index) => (
+                    <tr key={record.wodet_id}>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'center' }}>{index + 1}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, whiteSpace: 'nowrap' }}>{record.no_barang || '-'}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, minWidth: 220 }}>{record.deskripsi_barang || '-'}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.qty_barang)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.qty_cek)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.hasil_ok)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.hasil_ng)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ok_pct)}%</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ng_pct)}%</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ng_material)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ng_dimensional)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ng_visual)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, textAlign: 'right' }}>{formatNumber(record.ng_marking)}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6 }}>{record.qc_method || '-'}</td>
+                      <td style={{ border: '1px solid #c5ced8', padding: 6, minWidth: 140 }}>{record.catatan || '-'}</td>
+                    </tr>
+                  ))}
+                  {!reportPreviewRows.length && (
+                    <tr><td colSpan={15} style={{ padding: 24, textAlign: 'center', border: '1px solid #c5ced8' }}>Tidak ada item SPK</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="qc-report-signatures" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 24, marginTop: 30, textAlign: 'center' }}>
+              {[
+                ['Inspected by', 'QC Inspector'],
+                ['Prepared by', 'QC Admin'],
+                ['Reviewed by', 'QC Leader/Supervisor'],
+              ].map(([label, role]) => (
+                <div className="qc-report-signature" key={label}>
+                  <div style={{ minHeight: 70 }}>{label}</div>
+                  <div style={{ borderBottom: '1px solid #7b8794', margin: '0 auto 6px', maxWidth: 220 }} />
+                  <Text type="secondary">{role}</Text>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         title={editingRow ? `Input Inpeksi SPK — ${editingRow.no_spk} / ${editingRow.no_barang}` : 'Input Inpeksi SPK'}

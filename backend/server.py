@@ -10826,7 +10826,7 @@ QC_MANUAL_FIELDS = (
     "tahun", "bulan", "tanggal", "eksternal_internal",
     "category_product", "department", "qty_produksi", "qty_cek", "hasil_ok", "hasil_ng",
     "ok_pct", "ng_pct", "non_cek_pct", "ng_visual", "ng_dimensional",
-    "ng_material", "ng_marking", "checked_by", "assessment_by",
+    "ng_material", "ng_marking", "checked_by", "assessment_by", "qc_method",
     "dept_assessment", "ng_assessment_pct", "qty_prod_vs_order_status",
     "qty_prod_vs_check_status", "qc_status", "note_admin", "catatan",
     "no_fpk", "tgl_fpk", "catatan_qc", "catatan_approval",
