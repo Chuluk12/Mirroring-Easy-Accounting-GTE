@@ -34,7 +34,7 @@ const PRODUCT_CATEGORY_OPTIONS = [
   'Grooved Metal Gasket', 'Others',
 ]
 
-const MANUAL_FIELDS = [
+export const MANUAL_FIELDS = [
   { key: 'tahun', label: 'Tahun', type: 'number' },
   { key: 'bulan', label: 'Bulan', type: 'text' },
   { key: 'tanggal', label: 'Tanggal', type: 'number' },
@@ -73,7 +73,7 @@ const MANUAL_FIELDS = [
   { key: 'note_admin', label: 'Note Admin', type: 'textarea' },
   { key: 'catatan', label: 'Catatan', type: 'textarea' },
 ]
-const KONSESI_FIELDS = [
+export const KONSESI_FIELDS = [
   { key: 'no_fpk', label: 'No FPK', type: 'text' },
   { key: 'tgl_fpk', label: 'Tgl FPK', type: 'date' },
   { key: 'catatan_qc', label: 'Catatan QC', type: 'textarea' },
@@ -82,12 +82,12 @@ const KONSESI_FIELDS = [
   { key: 'approved_by', label: 'Approved By', type: 'text' },
   { key: 'dept_approved', label: 'Dept. Approved', type: 'text' },
 ]
-const KONSESI_FORM_FIELDS = [
+export const KONSESI_FORM_FIELDS = [
   ...KONSESI_FIELDS.slice(0, 2),
   { key: 'hasil_ng', label: 'Hasil NG', type: 'readonly-number' },
   ...KONSESI_FIELDS.slice(2),
 ]
-const HYDROTEST_FIELDS = [
+export const HYDROTEST_FIELDS = [
   { key: 'kategori_produk_hydrotest', label: 'Kategori Produk Hydrotest', type: 'text' },
   { key: 'bentuk_barang_hydrotest', label: 'Bentuk Barang Hydrotest', type: 'text' },
   { key: 'design_pressure', label: 'Design Pressure', type: 'number' },
@@ -102,7 +102,7 @@ const HYDROTEST_FIELDS = [
   { key: 'assessment_by83', label: 'Assessment By.83', type: 'select', options: ASSESSMENT_OPTIONS },
   { key: 'dept_assessment94', label: 'Dept. Assessment94', type: 'select', options: DEPARTMENT_OPTIONS },
 ]
-const HYDROTEST_FORM_FIELDS = [
+export const HYDROTEST_FORM_FIELDS = [
   { key: 'qty_produk_hydrotest', label: 'QTY Produk', type: 'readonly-number' },
   { key: 'uom_hydrotest', label: 'UOM', type: 'readonly-text' },
   ...HYDROTEST_FIELDS,

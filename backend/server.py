@@ -10838,6 +10838,30 @@ QC_MANUAL_FIELDS = (
     "dept_assessment94",
 )
 
+QC_AQPA_MANUAL_FIELDS = tuple(
+    [field for field in QC_MANUAL_FIELDS if field != "qty_produksi"] + ["qty_pesanan"]
+)
+
+
+def _qc_aqpa_manual_table_sql():
+    if DASHBOARD_DB_KIND == "postgres":
+        return """
+            CREATE TABLE IF NOT EXISTS qc_aqpa_report_manual (
+                item_id TEXT PRIMARY KEY,
+                manual_data TEXT NOT NULL DEFAULT '{}',
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_by TEXT
+            )
+        """
+    return """
+        CREATE TABLE IF NOT EXISTS qc_aqpa_report_manual (
+            item_id TEXT PRIMARY KEY,
+            manual_data TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_by TEXT
+        )
+    """
+
 
 def _apply_qc_formulas(manual, qty_barang=None):
     def number(value):
@@ -10940,7 +10964,7 @@ def api_qc_inspeksi_aqpa():
         if date_to:
             params["date_to"] = date_to
 
-        base_url = os.getenv("AQPA_API_BASE_URL", "http://192.168.10.92:5000").strip()
+        base_url = os.getenv("AQPA_API_BASE_URL", "http://192.168.10.130:5000").strip()
         endpoint = f"{base_url.rstrip('/')}/api/integration/pembelian?{urlencode(params)}"
         req = UrlRequest(endpoint, headers={"X-API-Key": api_key, "Accept": "application/json"}, method="GET")
         with urlopen(req, timeout=45) as response:
@@ -11010,8 +11034,14 @@ def api_qc_inspeksi_aqpa():
                 spk_by_po_item.get((po_no.upper(), item_no.upper()))
                 or spk_by_po.get(po_no.upper(), [])
             )
+            identity = json.dumps([
+                po_no, item.get("no_permintaan") or "", item.get("so_no") or "",
+                item_no, item.get("qty") or 0, item.get("uom") or "", vendor_no,
+                item.get("tgl_pembelian") or "", item.get("tgl_ekspetasi") or "",
+                item.get("no_penerimaan_barang") or "",
+            ], ensure_ascii=False, separators=(",", ":"))
             records.append({
-                "id": f"{po_no}|{item_no}|{offset + index}",
+                "id": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
                 "no_po": po_no,
                 "no_spk": ", ".join(entry["no_spk"] for entry in matching_spks),
                 "tgl_spk": ", ".join(entry["tgl_spk"] for entry in matching_spks if entry["tgl_spk"]),
@@ -11032,6 +11062,29 @@ def api_qc_inspeksi_aqpa():
                 "no_penerimaan": item.get("no_penerimaan_barang") or "",
                 "tgl_penerimaan": item.get("tgl_penerimaan_barang") or "",
             })
+        _ensure_qc_aqpa_manual_table()
+        if records:
+            dashboard_con = connect_dashboard_db()
+            dashboard_cur = dashboard_con.cursor()
+            item_ids = [record["id"] for record in records]
+            placeholders = ",".join("?" for _ in item_ids)
+            dashboard_cur.execute(f"""
+                SELECT item_id, manual_data
+                FROM qc_aqpa_report_manual
+                WHERE item_id IN ({placeholders})
+            """, item_ids)
+            manual_by_id = {}
+            for item_id, manual_data in dashboard_cur.fetchall():
+                try:
+                    manual_by_id[str(item_id)] = json.loads(manual_data or "{}")
+                except (TypeError, ValueError):
+                    manual_by_id[str(item_id)] = {}
+            dashboard_con.close()
+            for record in records:
+                record.update({
+                    key: value for key, value in manual_by_id.get(record["id"], {}).items()
+                    if key in QC_AQPA_MANUAL_FIELDS
+                })
         meta = payload.get("meta", {}) if isinstance(payload, dict) else {}
         total = int(payload.get("total_rows", meta.get("total_rows", 0)) or 0)
         return jsonify({
@@ -11057,6 +11110,96 @@ def api_qc_inspeksi_aqpa():
             "data": [], "total": 0, "portal_connected": False,
             "portal_message": "Gagal membaca daftar pembelian AQPA. Periksa log backend.",
         })
+
+
+def _ensure_qc_aqpa_manual_table():
+    con = connect_dashboard_db()
+    cur = con.cursor()
+    cur.execute(_qc_aqpa_manual_table_sql())
+    con.commit()
+    con.close()
+
+
+@app.route("/api/qc/inspeksi-aqpa/manual", methods=["GET", "PUT"])
+@jwt_required()
+def api_qc_inspeksi_aqpa_manual():
+    if not (check_permission("qc") or check_permission("spk_monitoring")):
+        return jsonify({"message": "Akses ditolak"}), 403
+    try:
+        payload = request.get_json(silent=True) or {}
+        item_id = str(request.args.get("item_id") or payload.get("item_id") or "").strip()
+        if not item_id or len(item_id) > 128:
+            return jsonify({"message": "Referensi item AQPA tidak valid"}), 400
+
+        _ensure_qc_aqpa_manual_table()
+        con = connect_dashboard_db()
+        cur = con.cursor()
+        cur.execute("SELECT manual_data FROM qc_aqpa_report_manual WHERE item_id = ?", (item_id,))
+        row = cur.fetchone()
+        try:
+            manual = json.loads(row[0] or "{}") if row else {}
+        except (TypeError, ValueError):
+            manual = {}
+
+        if request.method == "GET":
+            con.close()
+            return jsonify({"item_id": item_id, "data": manual})
+
+        if not isinstance(payload, dict):
+            con.close()
+            return jsonify({"message": "Data inspeksi AQPA tidak valid"}), 400
+        manual = {field: manual.get(field, "") for field in QC_AQPA_MANUAL_FIELDS}
+        manual.update({
+            field: payload[field]
+            for field in QC_AQPA_MANUAL_FIELDS
+            if field in payload
+        })
+        try:
+            qty_cek = float(manual.get("qty_cek") or 0)
+            hasil_ok = float(manual.get("hasil_ok") or 0)
+            hasil_ng = float(manual.get("hasil_ng") or 0)
+        except (TypeError, ValueError):
+            con.close()
+            return jsonify({"message": "Qty Cek, Hasil OK, dan Hasil NG harus berupa angka"}), 400
+        if hasil_ok < 0 or hasil_ng < 0 or hasil_ok + hasil_ng > qty_cek:
+            con.close()
+            return jsonify({"message": "Hasil OK dan Hasil NG tidak boleh melebihi Qty Cek"}), 400
+
+        manual["qty_pesanan"] = manual.get("qty_pesanan", "")
+        manual["dept_assessment"] = str(manual.get("dept_assessment") or "").strip() or "QC"
+        manual["ok_pct"] = hasil_ok / qty_cek * 100 if qty_cek else 0
+        manual["ng_pct"] = hasil_ng / qty_cek * 100 if qty_cek else 0
+        manual["non_cek_pct"] = hasil_ng / qty_cek * 100 if qty_cek else 0
+        if hasil_ok == qty_cek and hasil_ok != 0:
+            manual["qc_status"] = "100% Good"
+        elif hasil_ng == qty_cek and hasil_ng != 0:
+            manual["qc_status"] = "NG 100%"
+        else:
+            manual["qc_status"] = "NG Partial"
+        manual["ng_assessment_pct"] = 100 if (
+            manual.get("hasil_ng") not in (None, "")
+            and str(manual.get("dept_assessment") or "").strip().upper() != "QC"
+        ) else 0
+
+        user = get_current_user()
+        cur.execute("""
+            INSERT INTO qc_aqpa_report_manual (item_id, manual_data, updated_at, updated_by)
+            VALUES (?, ?, CURRENT_TIMESTAMP, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                manual_data = excluded.manual_data,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_by = excluded.updated_by
+        """, (item_id, json.dumps(manual, ensure_ascii=False), user.get("username", "")))
+        con.commit()
+        con.close()
+        log_activity(
+            username=user.get("username", ""), action="update", module="qc",
+            description="Update data Inspeksi AQPA", metadata={"item_id": item_id},
+        )
+        return jsonify({"message": "Data Inspeksi AQPA berhasil disimpan", "item_id": item_id})
+    except Exception as exc:
+        app.logger.exception("Gagal memuat atau menyimpan manual data Inspeksi AQPA")
+        return jsonify({"message": "Gagal memproses data Inspeksi AQPA", "error": str(exc)}), 500
 
 
 @app.route("/api/qc/summary")
