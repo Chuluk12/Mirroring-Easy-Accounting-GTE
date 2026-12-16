@@ -10966,7 +10966,15 @@ def api_qc_inspeksi_aqpa():
 
         base_url = os.getenv("AQPA_API_BASE_URL", "http://192.168.10.130:5000").strip()
         endpoint = f"{base_url.rstrip('/')}/api/integration/pembelian?{urlencode(params)}"
-        req = UrlRequest(endpoint, headers={"X-API-Key": api_key, "Accept": "application/json"}, method="GET")
+        req = UrlRequest(
+            endpoint,
+            headers={
+                "X-API-Key": api_key,
+                "Accept": "application/json",
+                "User-Agent": "curl/8.0",
+            },
+            method="GET",
+        )
         with urlopen(req, timeout=45) as response:
             payload = json.loads(response.read().decode("utf-8"))
 
