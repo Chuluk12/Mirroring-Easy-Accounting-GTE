@@ -187,6 +187,7 @@ export default function ProfitLoss() {
       }
       const detailResponse = await api.post('/api/profit-loss/export-details', {
         rows: rows.map(row => ({
+          no: row.no,
           row_key: row.row_key,
           no_faktur: row.no_faktur,
           tgl_faktur: row.tgl_faktur,
@@ -198,6 +199,7 @@ export default function ProfitLoss() {
           qty: row.qty,
           hpp: row.hpp,
           biaya_formula: row.biaya_formula,
+          biaya_pengeluaran_spm: row.biaya_pengeluaran_spm,
         })),
       }, { timeout: 180000 })
       const mainColumns = [
@@ -205,6 +207,7 @@ export default function ProfitLoss() {
         ...filterExportColumnsByPermission('profit_loss', EXPORT_COLUMNS.slice(1), user),
       ]
       const materialColumns = [
+        { key: 'no', label: 'No Baris', type: 'number' },
         { key: 'no_faktur', label: 'No Faktur' },
         { key: 'tgl_faktur', label: 'Tanggal Faktur', type: 'date' },
         { key: 'no_do', label: 'No DO' },
@@ -213,7 +216,7 @@ export default function ProfitLoss() {
         { key: 'no_barang_jadi', label: 'No Barang Jadi' },
         { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
         { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
-        { key: 'hpp_terjual', label: 'Alokasi HPP Barang Jadi', type: 'accounting' },
+        { key: 'hpp_terjual', label: 'Alokasi HPP Profit Loss (Referensi)', type: 'accounting' },
         { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
         { key: 'no_spk', label: 'No SPK Sumber' },
         { key: 'material_no', label: 'No Material' },
@@ -227,10 +230,11 @@ export default function ProfitLoss() {
         { key: 'spk_cost_per_spk', label: 'Biaya Material pada SPK', type: 'accounting' },
         { key: 'biaya_material_untuk_penjualan', label: 'Alokasi Biaya Material ke Penjualan', type: 'accounting' },
         { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
-        { key: 'spm_cost_per_spk', label: 'Alokasi Biaya SPM ke Penjualan', type: 'accounting' },
+        { key: 'spm_cost_per_spk', label: 'Alokasi Biaya SPM Aktual', type: 'accounting' },
         { key: 'status_sumber', label: 'Keterangan Sumber' },
       ]
       const productionColumns = [
+        { key: 'no', label: 'No Baris', type: 'number' },
         { key: 'no_faktur', label: 'No Faktur' },
         { key: 'tgl_faktur', label: 'Tanggal Faktur', type: 'date' },
         { key: 'no_do', label: 'No DO' },
@@ -239,7 +243,7 @@ export default function ProfitLoss() {
         { key: 'no_barang_jadi', label: 'No Barang Jadi' },
         { key: 'deskripsi_barang_jadi', label: 'Deskripsi Barang Jadi' },
         { key: 'qty_terjual', label: 'Qty Terjual', type: 'number' },
-        { key: 'hpp_terjual', label: 'Alokasi HPP Barang Jadi', type: 'accounting' },
+        { key: 'hpp_terjual', label: 'Alokasi HPP Profit Loss (Referensi)', type: 'accounting' },
         { key: 'reff_hpp_fifo', label: 'Referensi GP pada FIFO' },
         { key: 'no_spk', label: 'No SPK Sumber' },
         { key: 'cost_no', label: 'No Biaya' },
@@ -257,15 +261,75 @@ export default function ProfitLoss() {
         { key: 'sumber_biaya_alokasi', label: 'Dasar Alokasi Biaya' },
         { key: 'status_sumber', label: 'Keterangan Sumber' },
       ]
+      const materialRows = detailResponse.data.material_rows || []
+      const productionRows = detailResponse.data.production_rows || []
+      const profitLossHppColumn = mainColumns.findIndex(column => column.key === 'hpp') + 1
+      const profitLossFormulaColumn = mainColumns.findIndex(column => column.key === 'biaya_formula') + 1
+      const profitLossIssueColumn = mainColumns.findIndex(column => column.key === 'biaya_pengeluaran_spm') + 1
+      const materialCostColumn = materialColumns.findIndex(column => column.key === 'biaya_material_untuk_penjualan') + 1
+      const materialFormulaColumn = materialColumns.findIndex(column => column.key === 'biaya_formula_untuk_penjualan') + 1
+      const materialIssueColumn = materialColumns.findIndex(column => column.key === 'spm_cost_per_spk') + 1
+      const productionCostColumn = productionColumns.findIndex(column => column.key === 'biaya_produksi_untuk_penjualan') + 1
+      const productionFormulaColumn = productionColumns.findIndex(column => column.key === 'biaya_formula_untuk_penjualan') + 1
+      const maxMaterialRow = Math.max(materialRows.length + 1, 2)
+      const maxProductionRow = Math.max(productionRows.length + 1, 2)
+      const reconciliationColumns = [
+        { key: 'no', label: 'No Baris' },
+        { key: 'no_so', label: 'No SO' },
+        { key: 'no_faktur', label: 'No Faktur' },
+        { key: 'no_barang', label: 'No Barang' },
+        { key: 'hpp_profit_loss', label: 'HPP Profit Loss', type: 'formula', styleId: 'Accounting' },
+        { key: 'hpp_material', label: 'Biaya Material pada Rincian', type: 'formula', styleId: 'Accounting' },
+        { key: 'hpp_produksi', label: 'Biaya Produksi pada Rincian', type: 'formula', styleId: 'Accounting' },
+        { key: 'total_rincian', label: 'Total Material + Produksi', type: 'formula', styleId: 'Accounting' },
+        { key: 'selisih', label: 'Selisih HPP', type: 'formula', styleId: 'Accounting' },
+        { key: 'status_rekonsiliasi', label: 'Status', type: 'formula', resultType: 'String', cachedValue: 'CEK' },
+        { key: 'formula_profit_loss', label: 'Biaya Formula Profit Loss', type: 'formula', styleId: 'Accounting' },
+        { key: 'formula_material', label: 'Formula Material', type: 'formula', styleId: 'Accounting' },
+        { key: 'formula_produksi', label: 'Formula Biaya Produksi', type: 'formula', styleId: 'Accounting' },
+        { key: 'total_formula_rincian', label: 'Total Rincian Formula', type: 'formula', styleId: 'Accounting' },
+        { key: 'selisih_formula', label: 'Selisih Formula', type: 'formula', styleId: 'Accounting' },
+        { key: 'status_formula', label: 'Status Formula', type: 'formula', resultType: 'String', cachedValue: 'CEK' },
+        { key: 'pengeluaran_profit_loss', label: 'Pengeluaran Profit Loss (SPM/FIFO)', type: 'formula', styleId: 'Accounting' },
+        { key: 'pengeluaran_material', label: 'Rincian Biaya SPM Aktual', type: 'formula', styleId: 'Accounting' },
+        { key: 'selisih_pengeluaran', label: 'Selisih Pengeluaran', type: 'formula', styleId: 'Accounting' },
+        { key: 'status_pengeluaran', label: 'Status Pengeluaran', type: 'formula', resultType: 'String', cachedValue: 'CEK' },
+      ]
+      const reconciliationRows = rows.map((row, index) => {
+        const excelRow = index + 2
+        return {
+          no: row.no,
+          no_so: row.no_so || '',
+          no_faktur: row.no_faktur || '',
+          no_barang: row.no_barang || '',
+          hpp_profit_loss: `='Profit Loss'!R${excelRow}C${profitLossHppColumn}`,
+          hpp_material: `=SUMIF(Material!R2C1:R${maxMaterialRow}C1,RC1,Material!R2C${materialCostColumn}:R${maxMaterialRow}C${materialCostColumn})`,
+          hpp_produksi: `=SUMIF('Biaya Produksi'!R2C1:R${maxProductionRow}C1,RC1,'Biaya Produksi'!R2C${productionCostColumn}:R${maxProductionRow}C${productionCostColumn})`,
+          total_rincian: '=RC6+RC7',
+          selisih: '=RC5-RC8',
+          status_rekonsiliasi: '=IF(ABS(RC9)<0.01,"COCOK","CEK")',
+          formula_profit_loss: `='Profit Loss'!R${excelRow}C${profitLossFormulaColumn}`,
+          formula_material: `=SUMIF(Material!R2C1:R${maxMaterialRow}C1,RC1,Material!R2C${materialFormulaColumn}:R${maxMaterialRow}C${materialFormulaColumn})`,
+          formula_produksi: `=SUMIF('Biaya Produksi'!R2C1:R${maxProductionRow}C1,RC1,'Biaya Produksi'!R2C${productionFormulaColumn}:R${maxProductionRow}C${productionFormulaColumn})`,
+          total_formula_rincian: '=RC12+RC13',
+          selisih_formula: '=RC11-RC14',
+          status_formula: '=IF(ABS(RC15)<0.01,"COCOK","CEK")',
+          pengeluaran_profit_loss: `='Profit Loss'!R${excelRow}C${profitLossIssueColumn}`,
+          pengeluaran_material: `=SUMIF(Material!R2C1:R${maxMaterialRow}C1,RC1,Material!R2C${materialIssueColumn}:R${maxMaterialRow}C${materialIssueColumn})`,
+          selisih_pengeluaran: '=RC17-RC18',
+          status_pengeluaran: '=IF(ABS(RC19)<0.01,"COCOK","CEK")',
+        }
+      })
       downloadWorkbookXLS([
         { name: 'Profit Loss', columns: mainColumns, rows },
-        { name: 'Material', columns: materialColumns, rows: detailResponse.data.material_rows || [] },
-        { name: 'Biaya Produksi', columns: productionColumns, rows: detailResponse.data.production_rows || [] },
+        { name: 'Material', columns: materialColumns, rows: materialRows },
+        { name: 'Biaya Produksi', columns: productionColumns, rows: productionRows },
+        { name: 'Rekonsiliasi Biaya', columns: reconciliationColumns, rows: reconciliationRows },
       ], filename)
       try {
         await api.post('/api/audit/event', {
           action: 'export', module: 'profit_loss', description,
-          metadata: { filename, rows: rows.length, material_rows: (detailResponse.data.material_rows || []).length, production_rows: (detailResponse.data.production_rows || []).length },
+          metadata: { filename, rows: rows.length, material_rows: materialRows.length, production_rows: productionRows.length },
         })
       } catch { /* Audit failure does not block an export. */ }
       message.success({ content: `${rows.length} baris Profit & Loss beserta rincian berhasil diekspor`, key: 'profit-loss-export' })

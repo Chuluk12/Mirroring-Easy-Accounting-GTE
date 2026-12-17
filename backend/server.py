@@ -9496,9 +9496,9 @@ def _fetch_material_maps_batch(cur, work_rows):
                 {cost_description_expr},
                 SUM(
                     CASE
-                        WHEN COALESCE(w.COSTUNIT, 0) > 0
-                        THEN COALESCE(w.QUANTITY, 0) * COALESCE(w.COSTUNIT, 0)
-                        ELSE COALESCE(w.COST, 0)
+                        WHEN COALESCE(w.COST, 0) <> 0
+                        THEN COALESCE(w.COST, 0)
+                        ELSE COALESCE(w.QUANTITY, 0) * COALESCE(w.COSTUNIT, 0)
                     END
                 )
             FROM WODETMAT w
@@ -14246,6 +14246,7 @@ def api_profit_loss_export_details():
                 "hpp": float((requested_by_key.get(row_key) or {}).get("hpp") or 0),
                 "spm": spm_costs.get(row_key, {}).get("cost"),
                 "biaya_formula": float((requested_by_key.get(row_key) or {}).get("biaya_formula") or 0),
+                "biaya_pengeluaran_spm": float((requested_by_key.get(row_key) or {}).get("biaya_pengeluaran_spm") or 0),
             }
 
         work_rows = []
@@ -14277,12 +14278,13 @@ def api_profit_loss_export_details():
             source = source_by_row.get(row_key)
             if not source:
                 source_context = {
+                    "no": (requested_by_key.get(row_key) or {}).get("no"),
                     "row_key": row_key,
                     "no_faktur": sale.get("no_faktur"),
                     "no_barang_jadi": sale.get("no_barang"),
                     "deskripsi_barang_jadi": sale.get("deskripsi_barang"),
                     "qty_terjual": sale.get("qty"),
-                    "hpp_terjual": sale.get("hpp"),
+                    "hpp_terjual": 0,
                     "status_sumber": "Tidak ditemukan jejak ITEMHIST/FIFO untuk rincian HPP",
                 }
                 material_rows.append(source_context)
@@ -14294,7 +14296,7 @@ def api_profit_loss_export_details():
             ] if source["no_spk"] else []
             if not matching_jobs:
                 note = "Tidak ditemukan GP/SPK sumber pada jejak FIFO HPP"
-                source_context = {"row_key": row_key, "no_faktur": sale.get("no_faktur"), "no_spk": ", ".join(source["no_spk"]), "item_jadi": source["item_no"], "status_sumber": note}
+                source_context = {"no": sale.get("no"), "row_key": row_key, "no_faktur": sale.get("no_faktur"), "no_spk": ", ".join(source["no_spk"]), "item_jadi": source["item_no"], "status_sumber": note}
                 material_rows.append(source_context)
                 production_rows.append(source_context)
                 continue
@@ -14303,6 +14305,7 @@ def api_profit_loss_export_details():
             fifo_source_qty = sum(float(value or 0) for value in source["fifo_qty_by_spk"].values())
             gp_ref = ", ".join(source["gp_refs"])
             common = {
+                "no": sale.get("no"),
                 "row_key": row_key, "no_faktur": sale.get("no_faktur"),
                 "tgl_faktur": sale.get("tgl_faktur"), "no_do": sale.get("no_do"),
                 "no_so": sale.get("no_so"), "no_po": sale.get("no_po"),
@@ -14326,7 +14329,10 @@ def api_profit_loss_export_details():
                     spk_material = maps.get("spk_map", {}).get(material_no, {})
                     formula_material_cost = float(formula_material.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
                     spk_material_cost = float(spk_material.get("cost") or 0)
-                    allocated_material_cost = (spk_material_cost if spk_material else formula_material_cost) * sale_ratio * job_ratio
+                    # Keep actual SPK material cost separate from BOM-only estimates.
+                    # Formula-only BOM rows remain visible and are reconciled in
+                    # the formula columns, but must not inflate actual HPP material.
+                    allocated_material_cost = spk_material_cost * sale_ratio * job_ratio if spk_material else 0.0
                     sale_material_rows.append({
                         **common, "material_no": material_no,
                         "material_name": material.get("name", ""),
@@ -14337,7 +14343,8 @@ def api_profit_loss_export_details():
                         "formula_cost_per_spk": float(maps.get("formula_map", {}).get(material_no, {}).get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
                         "spk_cost_per_spk": spk_material.get("cost"),
                         "biaya_material_untuk_penjualan": allocated_material_cost,
-                        "biaya_formula_untuk_penjualan": 0,
+                        "biaya_formula_untuk_penjualan": formula_material_cost * sale_ratio * job_ratio,
+                        "_hpp_weight": allocated_material_cost,
                         "sumber_biaya_alokasi": "SPK" if spk_material else "Formula (estimasi)",
                         "spm_cost_per_spk": float(maps.get("spm_map", {}).get(material_no, {}).get("cost") or 0) * sale_ratio * job_ratio,
                     })
@@ -14358,17 +14365,18 @@ def api_profit_loss_export_details():
                         "biaya_formula_per_spk": formula_production_cost,
                         "biaya_spk_per_spk": spk_cost.get("cost"),
                         "biaya_produksi_untuk_penjualan": (spk_production_cost if spk_cost else formula_production_cost) * sale_ratio * job_ratio,
-                        "biaya_formula_untuk_penjualan": 0,
+                        "biaya_formula_untuk_penjualan": formula_production_cost * sale_ratio * job_ratio,
+                        "_hpp_weight": (spk_production_cost if spk_cost else formula_production_cost) * sale_ratio * job_ratio,
                         "sumber_biaya_alokasi": "SPK" if spk_cost else "Formula (estimasi)",
                     })
+            combined_detail_rows = sale_material_rows + sale_production_rows
+            if combined_detail_rows:
+                _allocate_profit_loss_export_total(combined_detail_rows, source["hpp"], "hpp_terjual", "_hpp_weight")
+                for detail_row in combined_detail_rows:
+                    detail_row.pop("_hpp_weight", None)
             if sale_material_rows:
-                _allocate_profit_loss_export_total(sale_material_rows, source["hpp"], "hpp_terjual", "biaya_material_untuk_penjualan")
-                _allocate_profit_loss_export_total(sale_material_rows, source["biaya_formula"], "biaya_formula_untuk_penjualan", "biaya_material_untuk_penjualan")
-                _allocate_profit_loss_export_total(sale_material_rows, source.get("spm"), "spm_cost_per_spk", "spm_cost_per_spk")
                 material_rows.extend(sale_material_rows)
             if sale_production_rows:
-                _allocate_profit_loss_export_total(sale_production_rows, source["hpp"], "hpp_terjual", "biaya_produksi_untuk_penjualan")
-                _allocate_profit_loss_export_total(sale_production_rows, source["biaya_formula"], "biaya_formula_untuk_penjualan", "biaya_produksi_untuk_penjualan")
                 production_rows.extend(sale_production_rows)
         return jsonify({"material_rows": material_rows, "production_rows": production_rows})
     except Exception as exc:

@@ -29,6 +29,11 @@ const xmlCell = (row, column, header = false) => {
     return `<Cell ss:StyleID="Header"><Data ss:Type="String">${escapeCell(column.label)}</Data></Cell>`
   }
   const rawValue = row[column.key]
+  if (column.type === 'formula') {
+    const resultType = column.resultType === 'String' ? 'String' : 'Number'
+    const cachedValue = resultType === 'String' ? escapeCell(column.cachedValue || '') : '0'
+    return `<Cell ss:StyleID="${column.styleId || (resultType === 'String' ? 'Text' : 'Accounting')}" ss:Formula="${escapeCell(rawValue || '')}"><Data ss:Type="${resultType}">${cachedValue}</Data></Cell>`
+  }
   if (column.type === 'date') {
     const dateValue = rawValue ? dayjs(rawValue) : null
     if (!dateValue?.isValid()) return '<Cell ss:StyleID="Date"><Data ss:Type="String"></Data></Cell>'
