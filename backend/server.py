@@ -13809,30 +13809,44 @@ def _build_profit_loss_spm_cost_map(cur, rows, fifo_detail_by_itemhist=None):
 
 
 def _build_profit_loss_formula_cost_map(cur, rows):
-    """Estimate formula cost for sold quantities using the current active BOM."""
+    """Estimate sold formula cost from active BOM component details.
+
+    Use the same component-level material price resolution as the Material and
+    Production export sheets instead of the potentially stale BOM header totals.
+    """
     item_nos = sorted({str(row[5] or "").strip() for row in rows if str(row[5] or "").strip()})
     if not item_nos:
         return {}
 
     result = {}
-    for start in range(0, len(item_nos), 300):
-        chunk = item_nos[start:start + 300]
-        cur.execute(f"""
-            SELECT ITEMNO, MATCOST, DLABORCOST, MOHCOST, EXPENSECOST, QTYBUILD, BOMNO
-            FROM BOM
-            WHERE ITEMNO IN ({_build_in_clause(chunk)})
-            ORDER BY ITEMNO, SUSPENDED, BOMNO
-        """, chunk)
-        for item_no, material_cost, labor_cost, overhead_cost, expense_cost, qty_build, bom_no in cur.fetchall():
-            key = str(item_no or "").strip()
-            if key in result:
-                continue
-            result[key] = {
-                "unit_batch_cost": sum(float(value or 0) for value in (
-                    material_cost, labor_cost, overhead_cost, expense_cost,
-                )),
-                "qty_build": float(qty_build or 1) or 1,
-                "no_formula": str(bom_no or "").strip(),
+    for start in range(0, len(item_nos), 100):
+        chunk = item_nos[start:start + 100]
+        formula_work_rows = [
+            {
+                "wodet_id": -(start + index + 1),
+                "no_spk": "",
+                "item_no": item_no,
+                "qty_spk": 0,
+                "item_name": "",
+            }
+            for index, item_no in enumerate(chunk)
+        ]
+        component_maps = _fetch_material_maps_batch(cur, formula_work_rows)
+        for work_row in formula_work_rows:
+            item_no = work_row["item_no"]
+            formula = component_maps.get(work_row["wodet_id"], {})
+            material_cost = sum(
+                float(component.get("cost") or 0)
+                for component in (formula.get("formula_map") or {}).values()
+            )
+            production_cost = sum(
+                float(component.get("cost") or 0)
+                for component in (formula.get("formula_production_map") or {}).values()
+            )
+            result[item_no] = {
+                "unit_batch_cost": material_cost + production_cost,
+                "qty_build": float(formula.get("qty_build") or 1) or 1,
+                "no_formula": str(formula.get("no_formula") or "").strip(),
             }
     return result
 
@@ -14270,6 +14284,36 @@ def api_profit_loss_export_details():
                 })
         work_ids = [row["wodet_id"] for row in work_rows]
         maps_by_id = _fetch_material_maps_batch(cur, work_rows) if work_rows else {}
+        available_spk_item_pairs = {
+            (row["no_spk"], row["item_no"])
+            for row in work_rows
+        }
+        formula_fallback_items = set()
+        for row_key, source in source_by_row.items():
+            fifo_info = fifo_details.get(str(row_key.split("|")[3]), {})
+            layers = fifo_info.get("fifo_details") or []
+            if not layers or any(
+                (str(layer.get("no_spk") or "").strip(), source["item_no"]) not in available_spk_item_pairs
+                for layer in layers
+            ):
+                formula_fallback_items.add(source["item_no"])
+        formula_maps_by_item = {}
+        fallback_work_rows = [
+            {
+                "wodet_id": -(index + 1),
+                "no_spk": "",
+                "item_no": item_no,
+                "qty_spk": 0,
+                "item_name": "",
+            }
+            for index, item_no in enumerate(sorted(formula_fallback_items))
+        ]
+        if fallback_work_rows:
+            fallback_maps = _fetch_material_maps_batch(cur, fallback_work_rows)
+            formula_maps_by_item = {
+                row["item_no"]: fallback_maps.get(row["wodet_id"], {})
+                for row in fallback_work_rows
+            }
 
         material_rows = []
         production_rows = []
@@ -14294,15 +14338,10 @@ def api_profit_loss_export_details():
                 job for job in work_rows
                 if job["no_spk"] in source["no_spk"] and job["item_no"] == source["item_no"]
             ] if source["no_spk"] else []
-            if not matching_jobs:
-                note = "Tidak ditemukan GP/SPK sumber pada jejak FIFO HPP"
-                source_context = {"no": sale.get("no"), "row_key": row_key, "no_faktur": sale.get("no_faktur"), "no_spk": ", ".join(source["no_spk"]), "item_jadi": source["item_no"], "status_sumber": note}
-                material_rows.append(source_context)
-                production_rows.append(source_context)
-                continue
 
             sold_qty = float(source["qty"] or 0)
-            fifo_source_qty = sum(float(value or 0) for value in source["fifo_qty_by_spk"].values())
+            fifo_info = fifo_details.get(str(row_key.split("|")[3]), {})
+            fifo_layers = fifo_info.get("fifo_details") or []
             gp_ref = ", ".join(source["gp_refs"])
             common = {
                 "no": sale.get("no"),
@@ -14310,70 +14349,225 @@ def api_profit_loss_export_details():
                 "tgl_faktur": sale.get("tgl_faktur"), "no_do": sale.get("no_do"),
                 "no_so": sale.get("no_so"), "no_po": sale.get("no_po"),
                 "no_barang_jadi": source["item_no"], "deskripsi_barang_jadi": source["item_name"],
-                "qty_terjual": sold_qty, "hpp_terjual": float(sale.get("hpp") or 0),
+                "qty_terjual": sold_qty,
                 "reff_hpp_fifo": gp_ref, "no_spk": ", ".join(source["no_spk"]),
-                "status_sumber": "Rincian estimasi BOM/SPK; HPP utama tetap nilai FIFO pada ITEMHIST",
+                "status_sumber": "HPP mengikuti layer FIFO Easy; biaya SPK aktual diprorata menurut qty layer dan selisih tetap ditampilkan; Formula/BOM adalah estimasi",
             }
             sale_material_rows = []
             sale_production_rows = []
-            for job in matching_jobs:
-                maps = maps_by_id.get(job["wodet_id"], {})
-                jobs_for_spk = [candidate for candidate in matching_jobs if candidate["no_spk"] == job["no_spk"]]
-                spk_planned_qty = sum(candidate["qty_spk"] for candidate in jobs_for_spk)
-                sold_qty_from_spk = sold_qty * float(source["fifo_qty_by_spk"].get(job["no_spk"], 0) or 0) / fifo_source_qty if fifo_source_qty else 0
-                sale_ratio = sold_qty_from_spk / spk_planned_qty if spk_planned_qty else 0
-                job_ratio = (job["qty_spk"] / spk_planned_qty) if spk_planned_qty else 0
-                for material_no in sorted(set(maps.get("formula_map", {})) | set(maps.get("spk_map", {})) | set(maps.get("spm_map", {}))):
-                    material = maps.get("formula_map", {}).get(material_no) or maps.get("spk_map", {}).get(material_no) or maps.get("spm_map", {}).get(material_no, {})
-                    formula_material = maps.get("formula_map", {}).get(material_no, {})
-                    spk_material = maps.get("spk_map", {}).get(material_no, {})
-                    formula_material_cost = float(formula_material.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
-                    spk_material_cost = float(spk_material.get("cost") or 0)
-                    # Keep actual SPK material cost separate from BOM-only estimates.
-                    # Formula-only BOM rows remain visible and are reconciled in
-                    # the formula columns, but must not inflate actual HPP material.
-                    allocated_material_cost = spk_material_cost * sale_ratio * job_ratio if spk_material else 0.0
+
+            def append_formula_estimate_rows(allocated_qty, layer=None):
+                formula_maps = formula_maps_by_item.get(source["item_no"], {})
+                qty_build = float(formula_maps.get("qty_build") or 1) or 1
+                ratio = float(allocated_qty or 0) / qty_build
+                layer_spk = str((layer or {}).get("no_spk") or "").strip()
+                layer_ref = str((layer or {}).get("ref_no") or "").strip()
+                layer_qty = abs(float((layer or {}).get("qty") or allocated_qty or 0))
+                layer_unit_cost = float((layer or {}).get("hpp_satuan") or 0)
+                for material_no, component in sorted((formula_maps.get("formula_map") or {}).items()):
                     sale_material_rows.append({
-                        **common, "material_no": material_no,
-                        "material_name": material.get("name", ""),
-                        "formula_qty_per_spk": float(maps.get("formula_map", {}).get(material_no, {}).get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
-                        "qty_spk": spk_material.get("qty"),
-                        "qty_material_untuk_penjualan": float(spk_material.get("qty") or 0) * sale_ratio * job_ratio,
-                        "unit": material.get("unit", ""),
-                        "formula_cost_per_spk": float(maps.get("formula_map", {}).get(material_no, {}).get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
-                        "spk_cost_per_spk": spk_material.get("cost"),
-                        "biaya_material_untuk_penjualan": allocated_material_cost,
-                        "biaya_formula_untuk_penjualan": formula_material_cost * sale_ratio * job_ratio,
-                        "_hpp_weight": allocated_material_cost,
-                        "sumber_biaya_alokasi": "SPK" if spk_material else "Formula (estimasi)",
-                        "spm_cost_per_spk": float(maps.get("spm_map", {}).get(material_no, {}).get("cost") or 0) * sale_ratio * job_ratio,
+                        **common, "no_spk": layer_spk, "reff_hpp_fifo": layer_ref or gp_ref,
+                        "qty_layer_fifo": layer_qty if layer else None,
+                        "hpp_satuan_fifo": layer_unit_cost if layer else None,
+                        "material_no": material_no,
+                        "material_name": component.get("name", ""),
+                        "formula_qty_per_spk": float(component.get("qty") or 0) * ratio,
+                        "qty_material_untuk_penjualan": float(component.get("qty") or 0) * ratio,
+                        "unit": component.get("unit", ""),
+                        "formula_cost_per_spk": float(component.get("cost") or 0),
+                        "biaya_formula_untuk_penjualan": float(component.get("cost") or 0) * ratio,
+                        "biaya_material_untuk_penjualan": 0,
+                        "hpp_terjual": 0,
+                        "sumber_biaya_alokasi": "Formula (estimasi; FIFO tanpa SPK)",
+                        "status_sumber": "Estimasi formula dari BOM aktif; sumber FIFO tidak memiliki rincian SPK",
                     })
-                for cost_no in sorted(set(maps.get("formula_production_map", {})) | set(maps.get("spk_production_map", {}))):
-                    formula_cost = maps.get("formula_production_map", {}).get(cost_no, {})
-                    spk_cost = maps.get("spk_production_map", {}).get(cost_no, {})
-                    formula_production_cost = float(formula_cost.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
-                    spk_production_cost = float(spk_cost.get("cost") or 0)
+                for cost_no, component in sorted((formula_maps.get("formula_production_map") or {}).items()):
                     sale_production_rows.append({
-                        **common, "cost_no": cost_no,
-                        "deskripsi_biaya": formula_cost.get("description") or spk_cost.get("description", ""),
-                        "kategori": formula_cost.get("category") or spk_cost.get("category", ""),
-                        "formula_qty": float(formula_cost.get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
-                        "qty_spk": spk_cost.get("qty"),
-                        "qty_untuk_penjualan": float(spk_cost.get("qty") or 0) * sale_ratio * job_ratio,
-                        "biaya_per_unit_formula": formula_cost.get("unit_cost"),
-                        "biaya_per_unit_spk": spk_cost.get("unit_cost"),
-                        "biaya_formula_per_spk": formula_production_cost,
-                        "biaya_spk_per_spk": spk_cost.get("cost"),
-                        "biaya_produksi_untuk_penjualan": (spk_production_cost if spk_cost else formula_production_cost) * sale_ratio * job_ratio,
-                        "biaya_formula_untuk_penjualan": formula_production_cost * sale_ratio * job_ratio,
-                        "_hpp_weight": (spk_production_cost if spk_cost else formula_production_cost) * sale_ratio * job_ratio,
-                        "sumber_biaya_alokasi": "SPK" if spk_cost else "Formula (estimasi)",
+                        **common, "no_spk": layer_spk, "reff_hpp_fifo": layer_ref or gp_ref,
+                        "qty_layer_fifo": layer_qty if layer else None,
+                        "hpp_satuan_fifo": layer_unit_cost if layer else None,
+                        "cost_no": cost_no,
+                        "deskripsi_biaya": component.get("description", ""),
+                        "kategori": component.get("category", ""),
+                        "formula_qty": float(component.get("qty") or 0) * ratio,
+                        "qty_untuk_penjualan": float(component.get("qty") or 0) * ratio,
+                        "biaya_per_unit_formula": component.get("unit_cost"),
+                        "biaya_formula_per_spk": float(component.get("cost") or 0),
+                        "biaya_formula_untuk_penjualan": float(component.get("cost") or 0) * ratio,
+                        "biaya_produksi_untuk_penjualan": 0,
+                        "hpp_terjual": 0,
+                        "sumber_biaya_alokasi": "Formula (estimasi; FIFO tanpa SPK)",
+                        "status_sumber": "Estimasi formula dari BOM aktif; sumber FIFO tidak memiliki rincian SPK",
                     })
-            combined_detail_rows = sale_material_rows + sale_production_rows
-            if combined_detail_rows:
-                _allocate_profit_loss_export_total(combined_detail_rows, source["hpp"], "hpp_terjual", "_hpp_weight")
-                for detail_row in combined_detail_rows:
-                    detail_row.pop("_hpp_weight", None)
+
+            layer_amounts = []
+            for layer in fifo_layers:
+                layer_qty = abs(float(layer.get("qty") or 0))
+                layer_amounts.append(round(layer_qty * float(layer.get("hpp_satuan") or 0), 2))
+            if layer_amounts and source["hpp"] is not None:
+                # Match the ledger HPP exactly, including any cent-level rounding
+                # difference between FIFO detail rows and the outgoing ITEMHIST.
+                layer_amounts[-1] = round(layer_amounts[-1] + float(source["hpp"]) - sum(layer_amounts), 2)
+
+            jobs_by_spk = {}
+            for job in matching_jobs:
+                jobs_by_spk.setdefault(job["no_spk"], []).append(job)
+
+            for layer_index, layer in enumerate(fifo_layers):
+                layer_spk = str(layer.get("no_spk") or "").strip()
+                layer_qty = abs(float(layer.get("qty") or 0))
+                layer_hpp = layer_amounts[layer_index] if layer_index < len(layer_amounts) else 0.0
+                layer_jobs = jobs_by_spk.get(layer_spk, [])
+                layer_rows = []
+                if not layer_jobs or layer_qty <= 0:
+                    append_formula_estimate_rows(layer_qty, layer)
+                    sale_production_rows.append({
+                        **common, "no_spk": layer_spk, "reff_hpp_fifo": layer.get("ref_no", ""),
+                        "qty_layer_fifo": layer_qty,
+                        "hpp_satuan_fifo": float(layer.get("hpp_satuan") or 0),
+                        "cost_no": "FIFO", "deskripsi_biaya": "Biaya FIFO Easy (rincian SPK tidak tersedia)",
+                        "qty_untuk_penjualan": layer_qty,
+                        "biaya_produksi_untuk_penjualan": 0,
+                        "biaya_formula_untuk_penjualan": 0,
+                        "hpp_terjual": layer_hpp,
+                        "status_sumber": "HPP FIFO ditemukan, tetapi rincian biaya SPK untuk layer ini tidak tersedia",
+                    })
+                    continue
+
+                planned_qty_by_spk = sum(float(job["qty_spk"] or 0) for job in layer_jobs)
+                if planned_qty_by_spk <= 0:
+                    planned_qty_by_spk = layer_qty
+                for job in layer_jobs:
+                    maps = maps_by_id.get(job["wodet_id"], {})
+                    layer_ratio = layer_qty / planned_qty_by_spk if planned_qty_by_spk else 0
+                    for material_no in sorted(set(maps.get("formula_map", {})) | set(maps.get("spk_map", {})) | set(maps.get("spm_map", {}))):
+                        material = maps.get("formula_map", {}).get(material_no) or maps.get("spk_map", {}).get(material_no) or maps.get("spm_map", {}).get(material_no, {})
+                        formula_material = maps.get("formula_map", {}).get(material_no, {})
+                        spk_material = maps.get("spk_map", {}).get(material_no, {})
+                        formula_material_cost = float(formula_material.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
+                        actual_material_weight = float(spk_material.get("cost") or 0) * layer_ratio if spk_material else 0.0
+                        row = {
+                            **common, "no_spk": layer_spk, "reff_hpp_fifo": layer.get("ref_no", ""),
+                            "qty_layer_fifo": layer_qty,
+                            "hpp_satuan_fifo": float(layer.get("hpp_satuan") or 0),
+                            "material_no": material_no, "material_name": material.get("name", ""),
+                            "formula_qty_per_spk": float(formula_material.get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                            "qty_spk": spk_material.get("qty"),
+                            "qty_material_untuk_penjualan": float(spk_material.get("qty") or 0) * layer_ratio,
+                            "unit": material.get("unit", ""),
+                            "formula_cost_per_spk": float(formula_material.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                            "spk_cost_per_spk": spk_material.get("cost"),
+                            "biaya_material_untuk_penjualan": actual_material_weight,
+                            "biaya_formula_untuk_penjualan": formula_material_cost * layer_ratio,
+                            "hpp_terjual": 0,
+                            "sumber_biaya_alokasi": "SPK aktual; HPP FIFO diproporsikan" if spk_material else "Formula (estimasi)",
+                            "spm_cost_per_spk": float(maps.get("spm_map", {}).get(material_no, {}).get("cost") or 0) * layer_ratio,
+                            "_hpp_weight": actual_material_weight,
+                            "_hpp_component": "material",
+                        }
+                        if spk_material and actual_material_weight > 0:
+                            layer_rows.append(row)
+                        sale_material_rows.append(row)
+                    for cost_no in sorted(set(maps.get("formula_production_map", {})) | set(maps.get("spk_production_map", {}))):
+                        formula_cost = maps.get("formula_production_map", {}).get(cost_no, {})
+                        spk_cost = maps.get("spk_production_map", {}).get(cost_no, {})
+                        formula_production_cost = float(formula_cost.get("cost") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1)
+                        actual_production_weight = float(spk_cost.get("cost") or 0) * layer_ratio if spk_cost else 0.0
+                        row = {
+                            **common, "no_spk": layer_spk, "reff_hpp_fifo": layer.get("ref_no", ""),
+                            "qty_layer_fifo": layer_qty,
+                            "hpp_satuan_fifo": float(layer.get("hpp_satuan") or 0),
+                            "cost_no": cost_no,
+                            "deskripsi_biaya": formula_cost.get("description") or spk_cost.get("description", ""),
+                            "kategori": formula_cost.get("category") or spk_cost.get("category", ""),
+                            "formula_qty": float(formula_cost.get("qty") or 0) * job["qty_spk"] / float(maps.get("qty_build") or 1),
+                            "qty_spk": spk_cost.get("qty"),
+                            "qty_untuk_penjualan": float(spk_cost.get("qty") or 0) * layer_ratio,
+                            "biaya_per_unit_formula": formula_cost.get("unit_cost"),
+                            "biaya_per_unit_spk": spk_cost.get("unit_cost"),
+                            "biaya_formula_per_spk": formula_production_cost,
+                            "biaya_spk_per_spk": spk_cost.get("cost"),
+                            "biaya_produksi_untuk_penjualan": actual_production_weight,
+                            "biaya_formula_untuk_penjualan": formula_production_cost * layer_ratio,
+                            "hpp_terjual": 0,
+                            "sumber_biaya_alokasi": "SPK aktual; HPP FIFO diproporsikan" if spk_cost else "Formula (estimasi)",
+                            "_hpp_weight": actual_production_weight,
+                            "_hpp_component": "production",
+                        }
+                        if spk_cost and actual_production_weight > 0:
+                            layer_rows.append(row)
+                        sale_production_rows.append(row)
+
+                if layer_rows:
+                    _allocate_profit_loss_export_total(layer_rows, layer_hpp, "_layer_hpp", "_hpp_weight")
+                    for layer_row in layer_rows:
+                        layer_row["hpp_terjual"] = layer_row.pop("_layer_hpp", 0)
+                else:
+                    sale_production_rows.append({
+                        **common, "no_spk": layer_spk, "reff_hpp_fifo": layer.get("ref_no", ""),
+                        "qty_layer_fifo": layer_qty,
+                        "hpp_satuan_fifo": float(layer.get("hpp_satuan") or 0),
+                        "cost_no": "FIFO", "deskripsi_biaya": "Biaya FIFO Easy (tanpa rincian biaya SPK)",
+                        "qty_untuk_penjualan": layer_qty,
+                        "biaya_produksi_untuk_penjualan": 0,
+                        "biaya_formula_untuk_penjualan": 0,
+                        "hpp_terjual": layer_hpp,
+                        "status_sumber": "HPP FIFO ditemukan, tetapi rincian biaya SPK untuk layer ini tidak tersedia",
+                    })
+
+            if not fifo_layers:
+                append_formula_estimate_rows(sold_qty)
+                sale_production_rows.append({
+                    **common, "cost_no": "FIFO",
+                    "deskripsi_biaya": "Rincian layer FIFO tidak tersedia",
+                    "biaya_produksi_untuk_penjualan": 0,
+                    "biaya_formula_untuk_penjualan": 0,
+                    "hpp_terjual": 0,
+                    "status_sumber": "HPP ada pada Profit & Loss, tetapi jejak rinci ITEMHIST/FIFO tidak ditemukan",
+                })
+
+            # Keep actual SPM costs visible in the Material sheet even when
+            # FIFO points to an adjustment or another layer without a source
+            # SPK/material mapping. Do not spread this residual across BOM
+            # components: show it as an explicit unallocated reconciliation row.
+            spm_detail_total = sum(
+                float(detail_row.get("spm_cost_per_spk") or 0)
+                for detail_row in sale_material_rows
+            )
+            spm_unallocated = round(float(source.get("spm") or 0) - spm_detail_total, 2)
+            if abs(spm_unallocated) >= 0.01:
+                sale_material_rows.append({
+                    **common,
+                    "material_no": "SPM-UNALLOCATED",
+                    "material_name": "Biaya SPM aktual belum terpetakan ke material/SPK",
+                    "qty_material_untuk_penjualan": 0,
+                    "spm_cost_per_spk": spm_unallocated,
+                    "sumber_biaya_alokasi": "SPM aktual (rekonsiliasi; tanpa alokasi material)",
+                    "status_sumber": "Nilai SPM tercatat pada Profit & Loss, tetapi FIFO tidak menyediakan SPK/material untuk mengalokasikannya",
+                })
+
+            formula_detail_rows = [
+                detail_row
+                for detail_row in sale_material_rows + sale_production_rows
+                if detail_row.get("biaya_formula_untuk_penjualan") is not None
+            ]
+            if formula_detail_rows:
+                formula_target = float(source.get("biaya_formula") or 0)
+                formula_detail_total = sum(
+                    float(detail_row.get("biaya_formula_untuk_penjualan") or 0)
+                    for detail_row in formula_detail_rows
+                )
+                rounding_delta = round(formula_target - formula_detail_total, 2)
+                if rounding_delta:
+                    last_formula_row = formula_detail_rows[-1]
+                    last_formula_row["biaya_formula_untuk_penjualan"] = round(
+                        float(last_formula_row.get("biaya_formula_untuk_penjualan") or 0) + rounding_delta,
+                        2,
+                    )
+
+            for detail_row in sale_material_rows + sale_production_rows:
+                detail_row.pop("_hpp_weight", None)
+                detail_row.pop("_hpp_component", None)
             if sale_material_rows:
                 material_rows.extend(sale_material_rows)
             if sale_production_rows:
