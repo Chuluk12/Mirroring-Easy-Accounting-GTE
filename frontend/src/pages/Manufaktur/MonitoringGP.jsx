@@ -271,10 +271,16 @@ export default function MonitoringGP() {
         const page = response.data.data || []
         hasMore = response.data.has_more === true
         const missingIds = [...new Set(page.map(row => Number(row.wodet_id)).filter(id => id && !formulaById.has(id)))]
-        for (let start = 0; start < missingIds.length; start += 50) {
-          const chunk = missingIds.slice(start, start + 50)
+        const detailBatchSize = 10
+        for (let start = 0; start < missingIds.length; start += detailBatchSize) {
+          const chunk = missingIds.slice(start, start + detailBatchSize)
+          message.loading({
+            content: `Mengambil rincian GP: ${Math.min(start + chunk.length, missingIds.length)}/${missingIds.length} SPK...`,
+            key: 'monitoring-gp-export',
+            duration: 0,
+          })
           const detailResponse = await api.get('/api/monitoring-formula', {
-            params: { wodet_ids: chunk.join(','), offset: 0, limit: chunk.length, skip_count: 1, include_wip: 1 },
+            params: { wodet_ids: chunk.join(','), offset: 0, limit: chunk.length, skip_count: 1, include_wip: 1, bulk_export: 1 },
             timeout: 90000,
           })
           for (const formula of detailResponse.data.data || []) {
