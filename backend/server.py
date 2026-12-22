@@ -9497,8 +9497,9 @@ def _fetch_material_maps_batch(cur, work_rows):
                 SUM(
                     CASE
                         WHEN COALESCE(w.COST, 0) <> 0
-                        THEN COALESCE(w.COST, 0)
-                        ELSE COALESCE(w.QUANTITY, 0) * COALESCE(w.COSTUNIT, 0)
+                        THEN CAST(COALESCE(w.COST, 0) AS DOUBLE PRECISION)
+                        ELSE CAST(COALESCE(w.QUANTITY, 0) AS DOUBLE PRECISION)
+                             * CAST(COALESCE(w.COSTUNIT, 0) AS DOUBLE PRECISION)
                     END
                 )
             FROM WODETMAT w
