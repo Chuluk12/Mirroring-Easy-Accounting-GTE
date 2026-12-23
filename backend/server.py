@@ -377,7 +377,7 @@ MODULE_COLUMNS = {
     "spk": [
         "no_spk", "tanggal", "estimasi", "tgl_selesai", "deskripsi", "no_barang",
         "nama_barang", "job_desc", "qty", "uom", "status_barang", "tipe_persediaan",
-        "no_pesanan", "no_po", "total_mat_plan", "total_mat_keluar",
+        "no_pesanan", "no_po", "keterangan", "qty_konversi", "total_mat_plan", "total_mat_keluar",
         "material_progress", "production_status",
     ],
     "formula": [
@@ -11743,6 +11743,8 @@ def api_spk():
                     so.SONO,
                     so.PONO,
                     det.NOJOB,
+                    det.ITEMRESERVED1,
+                    det.ITEMRESERVED3,
                     det.SOID AS SO_ID
                 FROM WO w
                 LEFT JOIN WODET det ON det.WOID  = w.ID
@@ -11766,6 +11768,8 @@ def api_spk():
                 p.TIPEPERSEDIAAN,
                 p.SONO,
                 p.PONO,
+                p.ITEMRESERVED1,
+                p.ITEMRESERVED3,
                 (SELECT MAX(pr.RESULTDATE)
                  FROM PRODRESULTDET prd
                  JOIN PRODRESULT pr ON pr.ID = prd.PRODRESULTID
@@ -11831,14 +11835,14 @@ def api_spk():
         data = []
         for r in rows:
             qty_spk = float(r[7] or 0)
-            total_qty_hasil = float(r[15] or 0)
-            total_mat_plan = float(r[16] or 0)
-            total_qtytaken = float(r[17] or 0)
-            total_keluar   = float(r[18] or 0)
+            total_qty_hasil = float(r[17] or 0)
+            total_mat_plan = float(r[18] or 0)
+            total_qtytaken = float(r[19] or 0)
+            total_keluar   = float(r[20] or 0)
             total_processed = max(total_qtytaken, total_keluar)
             material_progress = round(min((total_processed / total_mat_plan) * 100, 100.0), 1) if total_mat_plan > 0 else 0.0
             is_production_done = qty_spk <= 0 or total_qty_hasil + 0.0001 >= qty_spk
-            tgl_selesai = str(r[14]) if r[14] and is_production_done else ""
+            tgl_selesai = str(r[16]) if r[16] and is_production_done else ""
 
             if is_production_done and total_qty_hasil > 0:
                 production_status = "Selesai"
@@ -11862,13 +11866,15 @@ def api_spk():
                 "tipe_persediaan":    str(r[11] or "").strip(),
                 "no_pesanan":         str(r[12] or "").strip(),   # SO.SONO — kosong jika SPK internal
                 "no_po":              str(r[13] or "").strip(),   # SO.PONO — No PO dari customer
+                "keterangan":         str(r[14] or "").strip(),
+                "qty_konversi":       str(r[15] or "").strip(),
                 "tgl_selesai":        tgl_selesai,                # Terisi hanya jika total hasil produksi sudah memenuhi qty SPK
                 "qty_hasil_produksi": total_qty_hasil,
                 "total_mat_plan":     total_mat_plan,
                  "total_mat_keluar":   total_processed,
                  "material_progress":  material_progress,
                  "production_status":  production_status,
-                 "sales_total":        float(r[19]) if r[19] is not None else None,
+                 "sales_total":        float(r[21]) if r[21] is not None else None,
              })
 
         return jsonify({
